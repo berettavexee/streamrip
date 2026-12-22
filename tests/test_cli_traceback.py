@@ -52,3 +52,14 @@ def test_traceback_does_not_print_local_variables(tmp_path, verbose):
 
     assert "Deezer login failed" in out  # the traceback itself is still shown
     assert FAKE_ARL[:16] not in out
+
+
+def test_update_notice_does_not_replace_the_fork_with_upstream():
+    """PyPI's streamrip is upstream; installing it would drop the fork."""
+    from streamrip.rip.cli import _update_notice
+
+    notice = _update_notice("9.9.9")
+
+    assert "9.9.9" in notice
+    assert "git+https://github.com/berettavexee/streamrip.git@dev" in notice
+    assert "install streamrip" not in notice

@@ -28,6 +28,29 @@ from .verify import VerifyEnvironmentError, verify_directory, write_json_report
 logger = logging.getLogger("streamrip")
 
 
+# PyPI's "streamrip" is the upstream project: upgrading from there would replace
+# this fork, and lose its fixes.
+FORK_UPGRADE_COMMAND = (
+    "pip3 install --upgrade git+https://github.com/berettavexee/streamrip.git@dev"
+)
+
+
+def _update_notice(latest_version: str) -> str:
+    """Build the message announcing a newer upstream release.
+
+    Args:
+        latest_version: The upstream version published on PyPI.
+
+    Returns:
+        A Rich markup string.
+    """
+    return (
+        f"\n[green]Upstream streamrip [cyan]v{latest_version}[/cyan] is available. "
+        "This is a fork: to update it, run "
+        f"[white][bold]{FORK_UPGRADE_COMMAND}[/bold][/white][/green]\n"
+    )
+
+
 def coro(f):
     @wraps(f)
     def wrapper(*args, **kwargs):
@@ -298,11 +321,7 @@ async def url(ctx, urls):
                         return (0, 0, 0)
 
                 if _ver(latest_version) > _ver(__version__):
-                    console.print(
-                        f"\n[green]A new version of streamrip [cyan]v{latest_version}[/cyan]"
-                        " is available! Run [white][bold]pip3 install streamrip --upgrade[/bold][/white]"
-                        " to update.[/green]\n"
-                    )
+                    console.print(_update_notice(latest_version))
 
                     console.print(Markdown(notes))
 

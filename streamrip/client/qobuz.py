@@ -171,6 +171,10 @@ class QobuzClient(Client):
             config.session.downloads.requests_per_minute,
         )
         self.secret: Optional[str] = None
+        # Sent by _api_request only. The session is shared with downloads,
+        # covers and booklets, so credentials in its default headers would
+        # reach the CDN and whatever host a booklet URL names.
+        self._auth_headers: dict[str, str] = {}
 
     async def login(self):
         """User credentials require either a user token OR a user email & password.
@@ -204,7 +208,7 @@ class QobuzClient(Client):
                     "Qobuz login failed (%s), refetching app id/secrets",
                     type(e).__name__,
                 )
-                self.session.headers.pop("X-User-Auth-Token", None)
+                self._auth_headers.pop("X-User-Auth-Token", None)
                 await self._refresh_app_id_and_secrets()
                 await self._attempt_login()
 
@@ -236,7 +240,7 @@ class QobuzClient(Client):
             IneligibleError: For a free account, which cannot download.
         """
         c = self.config.session.qobuz
-        self.session.headers.update({"X-App-Id": str(c.app_id)})
+        self._auth_headers["X-App-Id"] = str(c.app_id)
 
         if c.use_auth_token:
             params = {
@@ -275,7 +279,7 @@ class QobuzClient(Client):
             raise IneligibleError("Free accounts are not eligible to download tracks.")
 
         uat = resp["user_auth_token"]
-        self.session.headers.update({"X-User-Auth-Token": uat})
+        self._auth_headers["X-User-Auth-Token"] = uat
 
         self.secret = await self._get_valid_secret(c.secrets)
 
@@ -550,7 +554,9 @@ class QobuzClient(Client):
         url = f"{QOBUZ_BASE_URL}/{epoint}"
         logger.debug("api_request: endpoint=%s, params=%s", epoint, _masked(params))
         async with self.rate_limiter:
-            async with self.session.get(url, params=params) as response:
+            async with self.session.get(
+                url, params=params, headers=self._auth_headers
+            ) as response:
                 try:
                     return response.status, await response.json()
                 except aiohttp.ContentTypeError:

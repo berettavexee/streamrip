@@ -36,7 +36,8 @@ def clean_filename(fn: str, restrict: bool = False) -> str:
     Replaces ``/`` with ``-`` so path separators become dashes rather than
     being treated as directory separators, then strips characters illegal in
     file names on Windows / macOS / Linux, and finally truncates to 255 UTF-8
-    bytes.
+    bytes. The special names ``.`` and ``..`` become ``_`` and ``__``: used as a
+    folder name, a playlist called ".." would write outside the download folder.
 
     Args:
         fn: The raw filename string (e.g. a track title).
@@ -50,6 +51,8 @@ def clean_filename(fn: str, restrict: bool = False) -> str:
     path = truncate_str(str(sanitize_filename(fn)))
     if restrict:
         path = "".join(c for c in path if c in ALLOWED_CHARS)
+    if path in (".", ".."):
+        path = "_" * len(path)
 
     return path
 

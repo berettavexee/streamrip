@@ -30,6 +30,15 @@ class TestCleanFilename:
         assert "/" not in result
         assert "-" in result
 
+    def test_parent_and_current_directory_names_are_neutralised(self):
+        # A playlist called ".." used to write outside the download folder.
+        for restrict in (False, True):
+            assert clean_filename("..", restrict) == "__"
+            assert clean_filename(".", restrict) == "_"
+
+    def test_dots_inside_a_name_are_kept(self):
+        assert clean_filename("...And Justice for All") == "...And Justice for All"
+
 
 class TestCleanFilepath:
     def test_preserves_separator(self):

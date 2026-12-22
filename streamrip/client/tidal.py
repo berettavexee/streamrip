@@ -50,6 +50,9 @@ class TidalClient(Client):
         self.rate_limiter = self.get_rate_limiter(
             config.session.downloads.requests_per_minute,
         )
+        # Sent by _api_request only. The session is shared with downloads and
+        # covers, so a token in its default headers would reach the CDN.
+        self._auth_headers: dict[str, str] = {}
 
     async def login(self):
         self.session = await self.get_session(
@@ -425,9 +428,7 @@ class TidalClient(Client):
         return f"https://{device_code}"
 
     def _update_authorization_from_config(self):
-        self.session.headers.update(
-            {"authorization": f"Bearer {self.config.access_token}"},
-        )
+        self._auth_headers["authorization"] = f"Bearer {self.config.access_token}"
 
     async def _get_auth_status(self, device_code) -> tuple[int, dict[str, int | str]]:
         """Check if the user has logged in inside the browser.
@@ -523,7 +524,9 @@ class TidalClient(Client):
         params["limit"] = 100
 
         async with self.rate_limiter:
-            async with self.session.get(f"{base}/{path}", params=params) as resp:
+            async with self.session.get(
+                f"{base}/{path}", params=params, headers=self._auth_headers
+            ) as resp:
                 if resp.status == 404:
                     logger.warning("TIDAL: item not found (404): %s", resp.url)
                     raise NonStreamableError("TIDAL: Track not found")
