@@ -4,6 +4,7 @@ from .artwork import remove_artwork_tempdirs
 from .label import Label, PendingLabel
 from .media import Media, Pending
 from .playlist import (
+    PendingCsvPlaylist,
     PendingLastfmPlaylist,
     PendingPlaylist,
     PendingPlaylistTrack,
@@ -20,6 +21,7 @@ __all__ = [
     "Pending",
     "PendingAlbum",
     "PendingArtist",
+    "PendingCsvPlaylist",
     "PendingLabel",
     "PendingLastfmPlaylist",
     "PendingPlaylist",

@@ -267,18 +267,13 @@ async def test_download_marks_failed_after_three_failures(caplog):
     t.db.set_failed.assert_called_once()
 
 
-async def test_download_removes_partial_file_after_persistent_failure(tmp_path):
-    """Track.download() clears the download path once every attempt fails.
-
-    A backstop: Downloadable._download already discards its own partial, so in
-    production this finds nothing. The downloadable is mocked here, which is
-    what leaves a file for it to clean up.
-    """
-    partial = tmp_path / "01 - Song.flac"
-    partial.write_bytes(b"truncated")
+async def test_download_preserves_destination_after_persistent_failure(tmp_path):
+    """A failed re-download must never delete a copy already in the library."""
+    destination = tmp_path / "01 - Song.flac"
+    destination.write_bytes(b"known-good")
 
     t = _track()
-    t.download_path = str(partial)
+    t.download_path = str(destination)
     t.downloadable.download = AsyncMock(side_effect=RuntimeError("boom"))
     with (
         patch(
@@ -289,28 +284,29 @@ async def test_download_removes_partial_file_after_persistent_failure(tmp_path):
     ):
         await t.download()
 
-    assert not partial.exists()
+    assert destination.read_bytes() == b"known-good"
 
 
-async def test_download_keeps_going_when_partial_cannot_be_removed(tmp_path, caplog):
-    """A failed cleanup must not mask the download error that caused it."""
-    partial = tmp_path / "01 - Song.flac"
-    partial.write_bytes(b"truncated")
+async def test_download_failure_does_not_attempt_to_remove_destination(tmp_path):
+    """Cleanup is confined to the .part file, never the final destination."""
+    destination = tmp_path / "01 - Song.flac"
+    destination.write_bytes(b"known-good")
 
     t = _track()
-    t.download_path = str(partial)
+    t.download_path = str(destination)
     t.downloadable.download = AsyncMock(side_effect=RuntimeError("boom"))
     with (
         patch(
             "streamrip.media.track.global_download_semaphore", return_value=_async_cm()
         ),
         patch("streamrip.media.track.get_progress_callback", return_value=_sync_cm()),
-        patch("streamrip.media.track.os.remove", side_effect=OSError("read-only fs")),
+        patch("streamrip.media.track.os.remove") as mock_remove,
         pytest.raises(NonStreamableError, match="after 3 attempts"),
     ):
         await t.download()
 
-    assert "Could not remove partial download" in caplog.text
+    mock_remove.assert_not_called()
+    assert destination.read_bytes() == b"known-good"
 
 
 async def test_download_no_partial_to_remove_is_not_an_error():

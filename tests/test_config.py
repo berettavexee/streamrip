@@ -294,6 +294,17 @@ def test_default_lossy_bitrate_keeps_codec_defaults():
     assert Config.defaults().session.conversion.lossy_bitrate == 0
 
 
+def test_per_invocation_cli_switches_are_not_serialized():
+    data = ConfigData.defaults()
+    data.cli.dry_run = True
+    data.cli.max_tracks = 42
+
+    data.update_toml()
+
+    assert "dry_run" not in data.toml["cli"]
+    assert "max_tracks" not in data.toml["cli"]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
 class TestConfigPermissions:
     """The config holds the Deezer ARL, the Qobuz token and the Last.fm key."""

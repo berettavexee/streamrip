@@ -5,6 +5,7 @@ import os
 import re
 from contextlib import ExitStack
 from dataclasses import dataclass
+from typing import ClassVar
 from urllib.parse import parse_qs, urlparse
 
 import aiohttp
@@ -24,6 +25,7 @@ from ..metadata import (
     TrackMetadata,
 )
 from ..metadata.search_results import TrackSummary
+from ..utils.csv_input import parse_csv
 from ..utils.matching import score_similarity, strip_collab
 from ..utils.ssl_utils import get_aiohttp_connector_kwargs
 from .artwork import download_embed_cover
@@ -348,6 +350,9 @@ class PendingLastfmPlaylist(Pending):
     config: Config
     db: Database
 
+    _LABEL: ClassVar[str] = "Last.fm"
+    _RAISE_PARSE_ERRORS: ClassVar[bool] = False
+
     @dataclass(slots=True)
     class Status:
         found: int
@@ -356,18 +361,19 @@ class PendingLastfmPlaylist(Pending):
 
     async def resolve(self) -> Playlist | None:
         try:
-            playlist_title, titles_artists = await self._parse_lastfm_playlist(
-                self.lastfm_url,
-            )
+            playlist_title, titles_artists = await self._parse_playlist()
         except _LastfmConfigError as e:
             logger.error("%s", e)
             return None
         except Exception as e:
             logger.error(
-                "Error occurred while fetching Last.fm playlist %s: %s",
+                "Error occurred while fetching %s playlist %s: %s",
+                self._LABEL,
                 self.lastfm_url,
                 e,
             )
+            if self._RAISE_PARSE_ERRORS:
+                raise
             return None
 
         requests = []
@@ -386,7 +392,7 @@ class PendingLastfmPlaylist(Pending):
                 console=console,
             ) as prog:
                 task = prog.add_task(
-                    "[magenta]Matching Last.fm tracks[/magenta]",
+                    f"[magenta]Matching {self._LABEL} tracks[/magenta]",
                     total=len(titles_artists),
                 )
 
@@ -395,7 +401,7 @@ class PendingLastfmPlaylist(Pending):
                     prog.update(
                         task,
                         description=(
-                            f"[magenta]Matching Last.fm tracks[/magenta]"
+                            f"[magenta]Matching {self._LABEL} tracks[/magenta]"
                             f"  [green]{s.found} found[/green]"
                             f"  [red]{s.failed} failed[/red]"
                         ),
@@ -447,7 +453,7 @@ class PendingLastfmPlaylist(Pending):
                 ),
             )
 
-        if unmatched:
+        if unmatched and not self.config.session.cli.dry_run:
             os.makedirs(folder, exist_ok=True)
             unmatched_path = os.path.join(folder, "unmatched.txt")
             content = "".join(f"{t} — {a}\n" for t, a in unmatched)
@@ -459,6 +465,10 @@ class PendingLastfmPlaylist(Pending):
             await asyncio.to_thread(_write_unmatched)
             logger.info(
                 "Wrote %d unmatched track(s) to %s", len(unmatched), unmatched_path
+            )
+        elif unmatched:
+            logger.info(
+                "Dry run: %d track(s) unmatched; no report written", len(unmatched)
             )
 
         return Playlist(playlist_title, self.config, self.client, pending_tracks)
@@ -582,6 +592,10 @@ class PendingLastfmPlaylist(Pending):
             )
             search_status.failed += 1
         return None, False
+
+    async def _parse_playlist(self) -> tuple[str, list[tuple[str, str, int | None]]]:
+        """Parse the input; subclasses can reuse the matching pipeline."""
+        return await self._parse_lastfm_playlist(self.lastfm_url)
 
     async def _parse_lastfm_playlist(
         self, playlist_url: str
@@ -993,3 +1007,26 @@ class PendingLastfmPlaylist(Pending):
             title_artist_pairs.extend(find_title_artist_pairs(page))
 
         return playlist_title, title_artist_pairs
+
+
+class PendingCsvPlaylist(PendingLastfmPlaylist):
+    """A local CSV track list using the Last.fm matching and fallback pipeline."""
+
+    __slots__ = ("csv_path",)
+    _LABEL: ClassVar[str] = "CSV"
+    _RAISE_PARSE_ERRORS: ClassVar[bool] = True
+
+    def __init__(
+        self,
+        csv_path: str,
+        client: Client,
+        fallback_client: Client | None,
+        config: Config,
+        db: Database,
+    ):
+        # The inherited field stores the input identifier used in log messages.
+        super().__init__(csv_path, client, fallback_client, config, db)
+        self.csv_path = csv_path
+
+    async def _parse_playlist(self) -> tuple[str, list[tuple[str, str, int | None]]]:
+        return await asyncio.to_thread(parse_csv, self.csv_path)

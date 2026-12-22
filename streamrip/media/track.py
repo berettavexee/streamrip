@@ -124,9 +124,12 @@ class Track(Media):
 
         Acquires the global download semaphore, then attempts the download up
         to three times, waiting :data:`RETRY_DELAYS` (2 s, then 4 s) before
-        each retry. Once every attempt has failed, the track is recorded as
-        failed in the database and the error is raised, so that
-        :meth:`postprocess` never runs on a missing or truncated file.
+        each retry. Downloads use a stable ``.part`` file and replace the
+        destination atomically only after a successful integrity check. Once
+        every attempt has failed, the track is recorded as failed in the
+        database and the error is raised, so that :meth:`postprocess` never
+        runs on a missing or truncated file. The partial is kept for a later
+        resumable attempt and any existing destination is preserved.
 
         Sets :attr:`_queue_wait` (time blocked on the semaphore) and, on
         success, :attr:`_download_time` (transfer time across all attempts),
@@ -154,6 +157,12 @@ class Track(Media):
                     label,
                 ) as callback:
                     try:
+                        # Public Downloadable.download() now writes a stable .part,
+                        # resumes it when possible, validates it, then atomically
+                        # replaces the destination. The final file is never removed
+                        # after a failed attempt.
+                        self.downloadable.resume = True
+                        self.downloadable.validate_audio = True
                         await self.downloadable.download(self.download_path, callback)
                         self._download_time = time.monotonic() - t0
                         return
@@ -171,7 +180,8 @@ class Track(Media):
                             self.db.set_failed(
                                 self.downloadable.source, "track", self.meta.info.id
                             )
-                            self._discard_partial_download()
+                            # Keep the .part for a later resumable attempt. The
+                            # destination itself is left untouched.
                             # postprocess() normally clears the header, but the
                             # raise below skips it — the title would otherwise
                             # sit in the progress display for the whole run.
@@ -185,29 +195,6 @@ class Track(Media):
                 # The download slot is kept, so the retry does not queue again
                 # behind tracks that started meanwhile.
                 await asyncio.sleep(delay)
-
-    def _discard_partial_download(self) -> None:
-        """Delete any file left at the download path after a failed download.
-
-        A backstop, not the primary cleanup: every ``Downloadable._download``
-        already calls ``discard_partial_file`` on error, so this should find
-        nothing. It guards against a future download path forgetting to —
-        the file sits at its final location in the library, where the tagging
-        and integrity stages would happily pick it up. Unlike an integrity
-        failure, where the file is kept for inspection because it looks
-        complete, there is nothing to inspect here.
-
-        Failure to delete is logged and swallowed: the download error that
-        triggered this is the one worth propagating.
-        """
-        try:
-            if os.path.isfile(self.download_path):
-                os.remove(self.download_path)
-                logger.debug("Removed partial download: %s", self.download_path)
-        except OSError as e:
-            logger.warning(
-                "Could not remove partial download %s: %s", self.download_path, e
-            )
 
     async def postprocess(self):
         """Tag, convert, and record the downloaded track.

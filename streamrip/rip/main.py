@@ -13,6 +13,7 @@ from ..console import console
 from ..media import (
     Media,
     Pending,
+    PendingCsvPlaylist,
     PendingLastfmPlaylist,
     remove_artwork_tempdirs,
 )
@@ -371,8 +372,28 @@ class Main:
             self.config,
             self.database,
         )
-        playlist = await pending_playlist.resolve()
+        await self._resolve_playlist(pending_playlist)
 
+    async def resolve_csv(self, path: str):
+        """Resolve a local CSV track list with the configured source fallback."""
+        c = self.config.session.lastfm
+        client = await self.get_logged_in_client(c.source)
+        fallback_client = (
+            await self.get_logged_in_client(c.fallback_source)
+            if c.fallback_source
+            else None
+        )
+        pending_playlist = PendingCsvPlaylist(
+            path,
+            client,
+            fallback_client,
+            self.config,
+            self.database,
+        )
+        await self._resolve_playlist(pending_playlist)
+
+    async def _resolve_playlist(self, pending: Pending):
+        playlist = await pending.resolve()
         if playlist is not None:
             self.media.append(playlist)
 

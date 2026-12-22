@@ -19,8 +19,11 @@ from rich.traceback import install
 from .. import __version__, db
 from ..config import DEFAULT_CONFIG_PATH, Config, OutdatedConfigError, set_user_defaults
 from ..console import console
+from ..qobuz_backfill import BackfillError, build_backfill_plan, execute_plan
+from ..utils.csv_input import CsvParseError
 from ..utils.ssl_utils import get_aiohttp_connector_kwargs
 from .main import Main
+from .verify import VerifyEnvironmentError, verify_directory, write_json_report
 
 logger = logging.getLogger("streamrip")
 
@@ -364,6 +367,126 @@ async def file(ctx, path):
         print_ssl_error_help()
 
 
+@rip.command()
+@click.argument(
+    "path",
+    required=True,
+    type=click.Path(exists=True, readable=True, file_okay=False, dir_okay=True),
+)
+@click.option(
+    "--json",
+    "json_path",
+    default=None,
+    type=click.Path(dir_okay=False, writable=True),
+    help="Write a versioned JSON report to this file.",
+)
+@click.option(
+    "--workers",
+    default=4,
+    show_default=True,
+    type=click.IntRange(min=1, max=32),
+    help="Maximum number of files to verify concurrently.",
+)
+@click.pass_context
+@coro
+async def verify(ctx, path, json_path, workers):
+    """Verify audio files recursively without modifying them.
+
+    FLAC files are fully decoded and their decoded MD5 is compared with the
+    STREAMINFO signature. Missing tags or covers are warnings, not corruption.
+    Exit codes: 0 = no errors, 1 = verification failures, 2 = invalid environment.
+    """
+    if ctx.obj["config"] is None:
+        ctx.exit(2)
+    try:
+        report = await verify_directory(path, workers=workers)
+    except VerifyEnvironmentError as exc:
+        console.print(str(exc), style="red")
+        ctx.exit(2)
+
+    for item in report.files:
+        for message in item.errors:
+            console.print(f"{item.path}: {message}", style="red")
+        for message in item.warnings:
+            console.print(f"{item.path}: {message}", style="yellow")
+
+    if json_path:
+        try:
+            await asyncio.to_thread(write_json_report, report, json_path)
+        except VerifyEnvironmentError as exc:
+            console.print(str(exc), style="red")
+            ctx.exit(2)
+        console.print(f"JSON report written to {json_path}", style="cyan")
+
+    summary = report.summary()
+    console.print(
+        f"Verified {summary['total']} file(s): {summary['passed']} passed, "
+        f"{summary['failed']} failed, "
+        f"{summary['files_with_warnings']} with warnings.",
+        style="red" if report.failed else "green",
+    )
+    if report.failed:
+        ctx.exit(1)
+
+
+@rip.command("qobuz-backfill")
+@click.argument("album", required=False)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Show the plan without downloading booklets or writing the sidecar.",
+)
+@click.pass_context
+@coro
+async def qobuz_backfill(ctx, album, dry_run):
+    """Add Qobuz booklet PDFs and metadata to an existing album folder.
+
+    ALBUM is a Qobuz album URL or bare ID. If omitted, the album ID is read
+    from .streamrip-qobuz.json in the folder selected by the global --folder.
+    Audio files are never renamed, retagged, converted or deleted.
+    """
+    config = ctx.obj["config"]
+    if config is None:
+        ctx.exit(1)
+    if dry_run:
+        config.session.cli.dry_run = True
+    with config as cfg:
+        async with Main(cfg) as main:
+            client = await main.get_logged_in_client("qobuz")
+            try:
+                plan = await build_backfill_plan(
+                    client,
+                    cfg.session.downloads.folder,
+                    album,
+                    dry_run=cfg.session.cli.dry_run,
+                )
+            except BackfillError as exc:
+                console.print(str(exc), style="red")
+                ctx.exit(1)
+            for line in plan.lines():
+                console.print(line)
+            if plan.dry_run:
+                return
+            try:
+                result = await execute_plan(client, plan)
+            except BackfillError as exc:
+                console.print(str(exc), style="red")
+                ctx.exit(1)
+            for error in result.errors:
+                console.print(error, style="red")
+            if result.sidecar_written:
+                console.print(f"Sidecar written: {plan.sidecar_path}", style="cyan")
+            console.print(
+                f"Backfill complete: {len(result.downloaded)} booklet(s) downloaded, "
+                f"{len(result.skipped)} item(s) skipped, "
+                f"{len(result.errors)} error(s).",
+                style="red" if result.errors else "green",
+            )
+            if result.errors:
+                ctx.exit(1)
+
+
 @rip.group()
 def config():
     """Manage configuration files."""
@@ -642,6 +765,44 @@ async def search(ctx, first, output_file, num_results, source, media_type, query
             else:
                 await main.search_interactive(source, media_type, query)
             await main.resolve()
+            await main.rip()
+
+
+@rip.command()
+@click.option("-s", "--source", help="The source to search tracks on.")
+@click.option(
+    "-fs",
+    "--fallback-source",
+    help="The source to search tracks on if no results were found with the main source.",
+)
+@click.argument(
+    "path",
+    required=True,
+    type=click.Path(exists=True, readable=True, file_okay=True, dir_okay=False),
+)
+@click.pass_context
+@coro
+async def csv(ctx, source, fallback_source, path):
+    """Download tracks from a CSV file with title and artist columns.
+
+    Optional duration columns are expressed in seconds (duration) or
+    milliseconds (duration_ms). Comma, semicolon and tab delimiters are
+    supported. Matching uses the [lastfm] source, fallback and min_score config.
+    """
+    config = ctx.obj["config"]
+    if config is None:
+        return
+    if source is not None:
+        config.session.lastfm.source = source
+    if fallback_source is not None:
+        config.session.lastfm.fallback_source = fallback_source
+    with config as cfg:
+        async with Main(cfg) as main:
+            try:
+                await main.resolve_csv(path)
+            except CsvParseError as exc:
+                console.print(str(exc), style="red")
+                ctx.exit(1)
             await main.rip()
 
 

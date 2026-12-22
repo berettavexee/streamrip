@@ -11,6 +11,7 @@ from ..exceptions import NonStreamableError
 from ..filepath_utils import clean_filepath
 from ..metadata import AlbumMetadata
 from ..metadata.util import get_album_track_ids
+from ..qobuz_backfill import BackfillError, download_album_extras
 from .artwork import download_artwork
 from .media import DownloadStats, Media, Pending
 from .track import PendingTrack
@@ -147,6 +148,27 @@ class PendingAlbum(Pending):
             )
             for id in tracklist
         ]
+        if self.client.source == "qobuz":
+            # Booklets and the identity sidecar are extras: a PDF failure must
+            # never prevent the album's audio from being resolved and downloaded.
+            try:
+                extras = await download_album_extras(
+                    self.client,
+                    album_folder,
+                    resp,
+                    meta,
+                    download_booklets=self.config.session.qobuz.download_booklets,
+                    dry_run=self.config.session.cli.dry_run,
+                )
+                for warning in extras.warnings:
+                    logger.warning("Qobuz album extras: %s", warning)
+                for error in extras.errors:
+                    logger.error("Qobuz booklet: %s", error)
+                for path in extras.downloaded:
+                    logger.info("Downloaded Qobuz booklet %s", path)
+            except BackfillError as exc:
+                logger.warning("Qobuz album extras skipped: %s", exc)
+
         logger.debug(
             "Resolved %d pending tracks for album '%s'", len(pending_tracks), meta.album
         )

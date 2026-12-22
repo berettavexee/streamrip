@@ -13,7 +13,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Callable, ClassVar, Optional
 
 import aiofiles
 import aiohttp
@@ -24,6 +24,7 @@ from Cryptodome.Util import Counter
 
 from .. import converter
 from ..exceptions import NonStreamableError
+from ..utils.integrity import check_integrity
 
 logger = logging.getLogger("streamrip")
 
@@ -66,58 +67,248 @@ def discard_partial_file(path: str) -> None:
         pass
 
 
-async def fast_async_download(path, url, headers, callback):
-    """Download a file without blocking the event loop.
+def _content_range_total(value: str | None) -> int | None:
+    """Return the total size in Content-Range, including ``bytes */N``."""
+    match = re.search(r"/(\d+|\*)$", value or "")
+    if not match or match.group(1) == "*":
+        return None
+    return int(match.group(1))
 
-    Runs the entire synchronous requests download inside a thread via
-    asyncio.to_thread so the HTTP connection setup and file I/O never
-    stall other concurrent coroutines on the event loop.
 
-    Cancelling the awaiting task (Ctrl-C) cannot stop the thread, so a
-    ``threading.Event`` asks it to: it checks the event between chunks, stops
-    writing, and the partial file is removed. Without it the thread went on
-    downloading after the task was gone.
+def _canonical_url(url: str) -> str:
+    """Remove short-lived query signatures and fragments from a resource URL."""
+    return url.split("#", 1)[0].split("?", 1)[0]
 
-    Args:
-        path: Destination file.
-        url: URL to download.
-        headers: Request headers.
-        callback: Called with the size of each chunk written.
 
-    Raises:
-        Exception: Whatever requests raised; the partial file is removed first.
-        asyncio.CancelledError: When the task is cancelled; likewise.
+def _read_resume_metadata(path: str, url: str) -> dict | None:
+    try:
+        with open(f"{path}.meta", encoding="utf-8") as handle:
+            metadata = json.load(handle)
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(metadata, dict) or metadata.get("url") != _canonical_url(url):
+        return None
+    if not isinstance(metadata.get("total"), int) or metadata["total"] < 0:
+        return None
+    return metadata
+
+
+def _write_resume_metadata(path: str, url: str, total: int | None, headers) -> None:
+    """Atomically record the identity needed to resume *path* safely."""
+    meta_path = f"{path}.meta"
+    if total is None:
+        discard_partial_file(meta_path)
+        return
+    metadata = {
+        "url": _canonical_url(url),
+        "total": total,
+        "etag": headers.get("ETag"),
+        "last_modified": headers.get("Last-Modified"),
+    }
+    directory = os.path.dirname(path) or "."
+    fd, temporary = tempfile.mkstemp(prefix=".streamrip-resume-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(metadata, handle)
+        os.replace(temporary, meta_path)
+    except BaseException:
+        discard_partial_file(temporary)
+        raise
+
+
+def _remove_resume_metadata(path: str) -> None:
+    discard_partial_file(f"{path}.meta")
+
+
+def _resume_metadata_matches(
+    metadata: dict | None, url: str, total: int | None, headers
+) -> bool:
+    if metadata is None or total is None or metadata.get("url") != _canonical_url(url):
+        return False
+    if metadata.get("total") != total:
+        return False
+    # When a validator was stored, the partial response must prove the same
+    # representation. If-Range normally guarantees this; check it explicitly too.
+    for key, header in (("etag", "ETag"), ("last_modified", "Last-Modified")):
+        expected = metadata.get(key)
+        if expected and headers.get(header) != expected:
+            return False
+    return True
+
+
+def _partial_response_total(headers, offset: int) -> int | None:
+    """Validate a 206 Content-Range/Content-Length pair and return its total."""
+    value = headers.get("Content-Range") or ""
+    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+|\*)", value)
+    if not match:
+        return None
+    start, end = int(match.group(1)), int(match.group(2))
+    if start != offset or end < start or match.group(3) == "*":
+        return None
+    total = int(match.group(3))
+    if end >= total:
+        return None
+    expected_length = end - start + 1
+    content_length = headers.get("Content-Length")
+    if content_length is not None:
+        try:
+            if int(content_length) != expected_length:
+                return None
+        except (TypeError, ValueError):
+            return None
+    return total
+
+
+def _validate_downloaded_size(path: str, total: int | None) -> None:
+    """Ensure EOF produced exactly the advertised resource size."""
+    if total is None:
+        return
+    actual = os.path.getsize(path)
+    if actual == total:
+        return
+    if actual > total:
+        discard_partial_file(path)
+        _remove_resume_metadata(path)
+    raise NonStreamableError(
+        f"Download ended at {actual} bytes; expected {total} bytes"
+    )
+
+
+def _resume_offset(
+    path: str,
+    enabled: bool,
+    alignment: int = 1,
+    url: str | None = None,
+) -> int:
+    """Return a safe resume offset, or zero when the partial must be replaced."""
+    if not enabled or not os.path.isfile(path):
+        return 0
+    size = os.path.getsize(path)
+    if size <= 0 or size % alignment:
+        return 0
+    if url is not None:
+        metadata = _read_resume_metadata(path, url)
+        if metadata is None or size > metadata["total"]:
+            return 0
+    return size
+
+
+async def fast_async_download(path, url, headers, callback, resume: bool = False):
+    """Download a file in a worker thread, optionally resuming a ``.part`` file.
+
+    A resume is appended only after a ``206`` response whose Content-Range
+    starts at the expected offset and whose identity matches the sidecar. A
+    server answering with the complete body is written from scratch instead.
+    On ``416``, an already complete partial is accepted; any other
+    unsatisfiable range is retried without Range.
+
+    When ``resume`` is false, the historical behaviour is preserved: errors
+    and cancellation remove the partial file. When it is true, the partial is
+    kept so a later attempt or process can continue it.
     """
     chunk_size: int = 2**17  # 131 KB
     stop = threading.Event()
 
     def _sync_download():
-        with open(path, "wb") as file:
+        offset = _resume_offset(path, resume, url=url)
+        metadata = _read_resume_metadata(path, url) if offset else None
+        for _attempt in range(2):
+            request_headers = dict(headers)
+            if offset:
+                request_headers["Range"] = f"bytes={offset}-"
+                validator = (metadata or {}).get("etag") or (metadata or {}).get(
+                    "last_modified"
+                )
+                if validator and not validator.startswith("W/"):
+                    request_headers["If-Range"] = validator
             with requests.get(
                 url,
-                headers=headers,
+                headers=request_headers,
                 allow_redirects=True,
                 stream=True,
                 timeout=REQUESTS_TIMEOUT,
             ) as resp:
+                if offset and resp.status_code == 416:
+                    if metadata is not None and _content_range_total(
+                        resp.headers.get("Content-Range")
+                    ) == offset == metadata.get("total"):
+                        return
+                    offset = 0
+                    metadata = None
+                    continue
                 resp.raise_for_status()
-                for chunk in resp.iter_content(chunk_size=chunk_size):
-                    if stop.is_set():
-                        break
-                    file.write(chunk)
-                    callback(len(chunk))
-        if stop.is_set():
-            discard_partial_file(path)
 
+                total: int | None = None
+                if resp.status_code == 206:
+                    total = _partial_response_total(resp.headers, offset)
+                    if total is None:
+                        if offset:
+                            offset = 0
+                            metadata = None
+                            continue
+                        raise NonStreamableError(
+                            "Invalid Content-Range in partial response"
+                        )
+                    if offset and not _resume_metadata_matches(
+                        metadata, url, total, resp.headers
+                    ):
+                        offset = 0
+                        metadata = None
+                        continue
+                elif offset:
+                    # A 200 response to a Range request is a complete, new
+                    # representation. It is safe only by replacing the part.
+                    offset = 0
+                    metadata = None
+
+                if resp.status_code != 206:
+                    content_length = resp.headers.get("Content-Length")
+                    try:
+                        total = (
+                            int(content_length) if content_length is not None else None
+                        )
+                    except (TypeError, ValueError):
+                        total = None
+
+                if not offset:
+                    # Invalidate the old identity before truncating its bytes.
+                    # Otherwise cancellation between those two operations could
+                    # pair an old prefix with the new representation's metadata.
+                    _remove_resume_metadata(path)
+                if offset:
+                    callback(offset)
+                with open(path, "ab" if offset else "wb") as file:
+                    if resume:
+                        # Identity precedes body bytes, but follows any truncate.
+                        # Unknown totals disable resume on the next attempt.
+                        _write_resume_metadata(path, url, total, resp.headers)
+                    for chunk in resp.iter_content(chunk_size=chunk_size):
+                        if stop.is_set():
+                            break
+                        file.write(chunk)
+                        callback(len(chunk))
+                if stop.is_set():
+                    return
+                if resume:
+                    _validate_downloaded_size(path, total)
+                return
+        raise NonStreamableError("Server did not honor the download Range request")
+
+    worker = asyncio.ensure_future(asyncio.to_thread(_sync_download))
     try:
-        await asyncio.to_thread(_sync_download)
+        # Shield the thread task: cancelling the await must not abandon a thread
+        # that is still writing while another attempt starts on the same path.
+        await asyncio.shield(worker)
     except BaseException:
-        # BaseException, not Exception: asyncio.CancelledError is one, and
-        # Ctrl-C reaches downloads as a cancellation. Catching only Exception
-        # left every interrupted track in the library as a truncated file
-        # with the right name and extension.
         stop.set()
-        discard_partial_file(path)
+        if not worker.done():
+            try:
+                await worker
+            except (Exception, asyncio.CancelledError):
+                pass
+        if not resume:
+            discard_partial_file(path)
+            _remove_resume_metadata(path)
         raise
 
 
@@ -129,8 +320,41 @@ class Downloadable(ABC):
     source: str = "Unknown"
     _size: Optional[int] = None
 
+    # Opt-in per instance by Track.download. Direct users of Downloadable keep
+    # the historical behaviour unless they explicitly enable resumable downloads.
+    resume: ClassVar[bool] = False
+    validate_audio: ClassVar[bool] = False
+    _RESUME_LOCKS: ClassVar[dict[str, asyncio.Lock]] = {}
+
     async def download(self, path: str, callback: Callable[[int], Any]):
-        await self._download(path, callback)
+        if not self.resume:
+            await self._download(path, callback)
+            return
+
+        # A stable .part name allows resume across processes. Serialising one
+        # destination also prevents duplicate URLs from writing the same part.
+        lock_path = await asyncio.to_thread(os.path.abspath, path)
+        lock = self._RESUME_LOCKS.setdefault(lock_path, asyncio.Lock())
+        async with lock:
+            part_path = f"{path}.part"
+            await self._download(part_path, callback)
+            if not await asyncio.to_thread(os.path.isfile, part_path):
+                raise NonStreamableError(
+                    "Download finished without creating an output file"
+                )
+            if self.validate_audio:
+                ok, reason = await asyncio.to_thread(
+                    check_integrity, part_path, self.extension
+                )
+                if not ok:
+                    # Never resume or publish a body that is not valid audio.
+                    discard_partial_file(part_path)
+                    _remove_resume_metadata(part_path)
+                    raise NonStreamableError(
+                        f"Downloaded file failed its integrity check: {reason}"
+                    )
+            await asyncio.to_thread(os.replace, part_path, path)
+            _remove_resume_metadata(part_path)
 
     async def size(self) -> int:
         if self._size is not None:
@@ -164,7 +388,13 @@ class BasicDownloadable(Downloadable):
         self.source: str = source or "Unknown"
 
     async def _download(self, path: str, callback):
-        await fast_async_download(path, self.url, self.session.headers, callback)
+        await fast_async_download(
+            path,
+            self.url,
+            self.session.headers,
+            callback,
+            resume=self.resume,
+        )
 
 
 class DeezerDownloadable(Downloadable):
@@ -215,13 +445,82 @@ class DeezerDownloadable(Downloadable):
         # simply runs without a known total for those old-catalog tracks.
         return self._size or 0
 
-    async def _download(self, path: str, callback):
-        async with self.session.get(self.url, allow_redirects=True) as resp:
+    async def _download(
+        self,
+        path: str,
+        callback,
+        _resume: bool | None = None,
+        _restart: bool = False,
+    ):
+        resume_enabled = self.resume if _resume is None else _resume
+        encrypted = self.is_encrypted.search(self.url) is not None
+        encrypt_chunk_size = 3 * 2048
+        # Blowfish segments are independent, but only complete segments can be
+        # appended safely. A partial segment is restarted from byte zero.
+        offset = (
+            0
+            if _restart
+            else _resume_offset(
+                path,
+                resume_enabled,
+                alignment=encrypt_chunk_size if encrypted else 1,
+                url=self.url,
+            )
+        )
+        metadata = _read_resume_metadata(path, self.url) if offset else None
+        request_kwargs: dict[str, Any] = {"allow_redirects": True}
+        if offset:
+            headers = {"Range": f"bytes={offset}-"}
+            validator = (metadata or {}).get("etag") or (metadata or {}).get(
+                "last_modified"
+            )
+            if validator and not validator.startswith("W/"):
+                headers["If-Range"] = validator
+            request_kwargs["headers"] = headers
+
+        async with self.session.get(self.url, **request_kwargs) as resp:
+            if offset and resp.status == 416:
+                if metadata is not None and _content_range_total(
+                    resp.headers.get("Content-Range")
+                ) == offset == metadata.get("total"):
+                    return
+                return await self._download(
+                    path, callback, _resume=resume_enabled, _restart=True
+                )
             resp.raise_for_status()
-            content_length = resp.headers.get("Content-Length")
-            self._size = int(content_length) if content_length is not None else None
+
+            total: int | None = None
+            if resp.status == 206:
+                total = _partial_response_total(resp.headers, offset)
+                if total is None:
+                    if offset:
+                        return await self._download(
+                            path, callback, _resume=resume_enabled, _restart=True
+                        )
+                    raise NonStreamableError(
+                        "Invalid Content-Range in partial response"
+                    )
+                if offset and not _resume_metadata_matches(
+                    metadata, self.url, total, resp.headers
+                ):
+                    return await self._download(
+                        path, callback, _resume=resume_enabled, _restart=True
+                    )
+            elif offset:
+                # The server ignored Range and sent a complete new body.
+                offset = 0
+                metadata = None
+
+            if resp.status != 206:
+                content_length = resp.headers.get("Content-Length")
+                try:
+                    total = int(content_length) if content_length is not None else None
+                except (TypeError, ValueError):
+                    total = None
+            self._size = total
             if (
-                self._size is not None
+                offset == 0
+                and self._size is not None
                 and self._size < 20000
                 and not self.url.endswith(".jpg")
             ):
@@ -236,15 +535,24 @@ class DeezerDownloadable(Downloadable):
                 except json.JSONDecodeError:
                     raise NonStreamableError("File not found.")
 
-            if self.is_encrypted.search(self.url) is None:
+            if not offset:
+                _remove_resume_metadata(path)
+            if offset:
+                callback(offset)
+            mode = "ab" if offset else "wb"
+            if not encrypted:
                 logger.debug(f"Deezer file at {self.url} not encrypted.")
                 try:
-                    async with aiofiles.open(path, "wb") as audio:
+                    async with aiofiles.open(path, mode) as audio:
+                        if resume_enabled:
+                            _write_resume_metadata(path, self.url, total, resp.headers)
                         async for chunk in resp.content.iter_chunked(2**17):
                             await audio.write(chunk)
                             callback(len(chunk))
                 except BaseException:  # CancelledError too: see fast_async_download
-                    discard_partial_file(path)
+                    if not resume_enabled:
+                        discard_partial_file(path)
+                        _remove_resume_metadata(path)
                     raise
             else:
                 blowfish_key = self._generate_blowfish_key(self.id)
@@ -262,10 +570,11 @@ class DeezerDownloadable(Downloadable):
                 # carry of the bytes that don't yet complete a 6144-byte segment,
                 # decrypt and write full segments as they arrive, and handle the
                 # final short segment with the same >= 2048 rule as a batch pass.
-                encrypt_chunk_size = 3 * 2048
                 carry = bytearray()
                 try:
-                    async with aiofiles.open(path, "wb") as audio:
+                    async with aiofiles.open(path, mode) as audio:
+                        if resume_enabled:
+                            _write_resume_metadata(path, self.url, total, resp.headers)
                         async for data, _ in resp.content.iter_chunks():
                             carry += data
                             callback(len(data))
@@ -288,8 +597,13 @@ class DeezerDownloadable(Downloadable):
                             else:
                                 await audio.write(bytes(carry))
                 except BaseException:  # CancelledError too: see fast_async_download
-                    discard_partial_file(path)
+                    if not resume_enabled:
+                        discard_partial_file(path)
+                        _remove_resume_metadata(path)
                     raise
+
+            if resume_enabled:
+                _validate_downloaded_size(path, total)
 
     @staticmethod
     def _decrypt_chunk(key, data):
@@ -378,11 +692,25 @@ class TidalDownloadable(Downloadable):
         self.downloadable = BasicDownloadable(session, url, self.extension, "tidal")
 
     async def _download(self, path: str, callback):
-        await self.downloadable._download(path, callback)
-        if self.enc_key is not None:
-            dec_bytes = await self._decrypt_mqa_file(path, self.enc_key)
-            async with aiofiles.open(path, "wb") as audio:
-                await audio.write(dec_bytes)
+        self.downloadable.resume = self.resume
+        if self.enc_key is None or not self.resume:
+            await self.downloadable._download(path, callback)
+            if self.enc_key is not None:
+                dec_bytes = await self._decrypt_mqa_file(path, self.enc_key)
+                async with aiofiles.open(path, "wb") as audio:
+                    await audio.write(dec_bytes)
+            return
+
+        # Legacy MQA decryption rewrites the downloaded bytes in place. Keep the
+        # resumable encrypted representation separate so an interrupted decrypt
+        # can never be mistaken for a prefix of the encrypted CDN resource.
+        encrypted_path = f"{path}.encrypted"
+        await self.downloadable._download(encrypted_path, callback)
+        dec_bytes = await self._decrypt_mqa_file(encrypted_path, self.enc_key)
+        async with aiofiles.open(path, "wb") as audio:
+            await audio.write(dec_bytes)
+        discard_partial_file(encrypted_path)
+        _remove_resume_metadata(encrypted_path)
 
     @property
     def _size(self):
@@ -456,9 +784,11 @@ class SoundcloudDownloadable(Downloadable):
         if self.file_type == "mp3":
             await self._download_mp3(path, callback)
         elif self.file_type == "progressive":
-            await BasicDownloadable(
+            downloader = BasicDownloadable(
                 self.session, self.url, "mp3", source="soundcloud"
-            ).download(path, callback)
+            )
+            downloader.resume = self.resume
+            await downloader._download(path, callback)
         else:
             await self._download_original(path, callback)
 
@@ -466,10 +796,23 @@ class SoundcloudDownloadable(Downloadable):
         downloader = BasicDownloadable(
             self.session, self.url, "flac", source="soundcloud"
         )
-        await downloader.download(path, callback)
+        downloader.resume = self.resume
+        if not self.resume:
+            await downloader._download(path, callback)
+            self._size = downloader._size
+            engine = converter.FLAC(path)
+            await engine.convert(path)
+            return
+
+        # As with legacy Tidal MQA, conversion creates a new representation.
+        # Keep the resumable CDN source separate until conversion succeeds.
+        source_path = f"{path}.source"
+        await downloader._download(source_path, callback)
         self._size = downloader._size
-        engine = converter.FLAC(path)
+        engine = converter.FLAC(source_path)
         await engine.convert(path)
+        discard_partial_file(source_path)
+        _remove_resume_metadata(source_path)
 
     async def _download_mp3(self, path: str, callback):
         # TODO: make progress bar reflect bytes

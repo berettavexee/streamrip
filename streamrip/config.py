@@ -336,6 +336,11 @@ class ConfigData:
         update_toml_section_from_config(self.toml["metadata"], self.metadata)
         update_toml_section_from_config(self.toml["qobuz_filters"], self.qobuz_filters)
         update_toml_section_from_config(self.toml["cli"], self.cli)
+        # These are per-invocation CLI switches, not user preferences. A login
+        # that refreshes credentials must not persist a dry-run or track limit.
+        for key in ("dry_run", "max_tracks"):
+            if key in self.toml["cli"]:
+                del self.toml["cli"][key]
         update_toml_section_from_config(self.toml["database"], self.database)
         update_toml_section_from_config(self.toml["conversion"], self.conversion)
 

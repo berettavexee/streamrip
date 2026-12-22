@@ -26,6 +26,7 @@ verify_ssl = true
 quality = 3
 # This will download booklet pdfs that are included with some albums
 download_booklets = true
+# Qobuz albums also write .streamrip-qobuz.json for later `rip qobuz-backfill` use
 
 # Authenticate to Qobuz using auth token? Value can be true/false only
 use_auth_token = false

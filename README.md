@@ -34,6 +34,10 @@ to MP3. Method and caveats in [benchmark.MD](benchmark.MD).
 - Concurrency and rate limiting
 - Interactive search for all sources
 - Highly customizable through the config file
+- Resumable track downloads with atomic file publication
+- CSV track-list imports with source fallback and dry-run support
+- Read-only library verification, including full FLAC MD5 checks
+- Qobuz booklet backfill with album identity sidecars
 
 ## Installation
 
@@ -112,6 +116,58 @@ Download a last.fm playlist using the lastfm command
 ```
 rip lastfm https://www.last.fm/user/nathan3895/playlists/12126195
 ```
+
+### CSV track lists
+
+`rip csv` accepts comma, semicolon or tab delimited files with mandatory `title`
+and `artist` columns. `duration` (seconds) and `duration_ms` (milliseconds) are
+optional; a UTF-8 BOM is accepted. Matching uses the `[lastfm]` configuration,
+including `source`, `fallback_source` and `min_score`.
+
+```bash
+rip csv tracks.csv
+rip csv tracks.csv --source qobuz --fallback-source deezer
+rip --dry-run csv tracks.csv
+```
+
+### Resumable downloads
+
+Track downloads use a stable `<filename>.part` file and atomically rename it only
+after the download and integrity check succeed. A small `<filename>.part.meta`
+sidecar records the resource identity so a changed download is restarted rather
+than appended to an old prefix. Servers without usable Range support are handled
+by restarting the partial file. Existing destination files are not deleted when
+a download fails.
+
+### Read-only verification
+
+```bash
+rip verify /path/to/music --workers 4 --json verification.json
+```
+
+Verification recursively scans supported audio files without changing them. FLAC
+files are fully decoded with ffmpeg and their decoded MD5 is compared with the
+STREAMINFO signature. Missing tags or covers are warnings; unreadable files,
+decode failures and MD5 mismatches are errors. Exit status is `0` when no file
+failed, `1` when at least one file failed, and `2` for invalid usage or a missing
+requirement such as ffmpeg. The optional JSON report has a versioned schema.
+
+### Qobuz booklet backfill
+
+New Qobuz album downloads write `.streamrip-qobuz.json` in the album folder. When
+`qobuz.download_booklets = true` (the default), available booklet PDFs are also
+downloaded. To add them to an existing album later, select the **existing**
+folder with the global `--folder` option and provide an album URL or ID:
+
+```bash
+rip --folder "/path/to/album" qobuz-backfill --dry-run
+rip --folder "/path/to/album" qobuz-backfill "https://www.qobuz.com/us-en/album/.../0603497941032"
+```
+
+The album argument can be omitted when the folder already contains a valid
+sidecar. Backfill never infers album identity from the folder name and never
+renames, retags, converts or deletes audio. Existing PDFs are not overwritten,
+and downloaded data must start with `%PDF-` before it is atomically published.
 
 Download your Deezer liked tracks
 

@@ -7,6 +7,7 @@ import pytest
 from streamrip.exceptions import NonStreamableError
 from streamrip.media.album import Album, PendingAlbum
 from streamrip.media.media import DownloadStats
+from streamrip.qobuz_backfill import BackfillError
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -168,6 +169,65 @@ async def test_pending_album_resolve_passes_embed_cover_to_tracks():
 
     _, kwargs = mock_pt.call_args
     assert kwargs["cover_path"] == "/embed.jpg"
+
+
+async def test_pending_album_qobuz_extras_respect_config_and_dry_run():
+    pa = _pending_album(source="qobuz")
+    pa.config.session.qobuz.download_booklets = False
+    pa.config.session.cli.dry_run = True
+    meta = MagicMock()
+    meta.covers = MagicMock()
+    meta.info.quality = 2
+    meta.format_folder_path.return_value = "Artist/Album"
+    extras = AsyncMock(return_value=MagicMock(warnings=[], errors=[], downloaded=[]))
+
+    with (
+        patch("streamrip.media.album.AlbumMetadata.from_album_resp", return_value=meta),
+        patch("streamrip.media.album.get_album_track_ids", return_value=["t1"]),
+        patch(
+            "streamrip.media.album.download_artwork",
+            new=AsyncMock(return_value=(None, None)),
+        ),
+        patch("streamrip.media.album.os.makedirs"),
+        patch("streamrip.media.album.PendingTrack"),
+        patch("streamrip.media.album.clean_filepath", side_effect=lambda p, _: p),
+        patch("streamrip.media.album.download_album_extras", new=extras),
+    ):
+        result = await pa.resolve()
+
+    assert isinstance(result, Album)
+    assert extras.await_args.kwargs["download_booklets"] is False
+    assert extras.await_args.kwargs["dry_run"] is True
+
+
+async def test_pending_album_qobuz_extra_failure_does_not_block_audio():
+    pa = _pending_album(source="qobuz")
+    pa.config.session.qobuz.download_booklets = True
+    pa.config.session.cli.dry_run = False
+    meta = MagicMock()
+    meta.covers = MagicMock()
+    meta.info.quality = 2
+    meta.format_folder_path.return_value = "Artist/Album"
+
+    with (
+        patch("streamrip.media.album.AlbumMetadata.from_album_resp", return_value=meta),
+        patch("streamrip.media.album.get_album_track_ids", return_value=["t1"]),
+        patch(
+            "streamrip.media.album.download_artwork",
+            new=AsyncMock(return_value=(None, None)),
+        ),
+        patch("streamrip.media.album.os.makedirs"),
+        patch("streamrip.media.album.PendingTrack") as pending_track,
+        patch("streamrip.media.album.clean_filepath", side_effect=lambda p, _: p),
+        patch(
+            "streamrip.media.album.download_album_extras",
+            new=AsyncMock(side_effect=BackfillError("bad PDF")),
+        ),
+    ):
+        result = await pa.resolve()
+
+    assert isinstance(result, Album)
+    pending_track.assert_called_once()
 
 
 # ---------------------------------------------------------------------------

@@ -50,6 +50,7 @@ def _config(renumber=False, set_to_album=False, progress_bars=False, max_tracks=
     cfg.session.metadata.renumber_playlist_tracks = renumber
     cfg.session.metadata.set_playlist_to_album = set_to_album
     cfg.session.cli.progress_bars = progress_bars
+    cfg.session.cli.dry_run = False
     cfg.session.cli.max_tracks = max_tracks
     cfg.session.downloads.folder = "/dl"
     cfg.session.artwork = MagicMock()

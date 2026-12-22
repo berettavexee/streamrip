@@ -1,6 +1,10 @@
 """Tests for streamrip/utils/integrity.py."""
 
+import shutil
+import subprocess
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from streamrip.utils.integrity import check_integrity
 
@@ -108,4 +112,33 @@ def test_low_bitrate_is_not_a_failure():
     p_size, p_file = _patches(int(1000 / 8 * duration), audio)
     with p_size, p_file:
         ok, reason = check_integrity("/fake/track.flac")
+    assert ok, reason
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
+def test_aiff_part_uses_original_extension_for_detection(tmp_path):
+    final_path = tmp_path / "track.aiff"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            "tests/silence_10s.flac",
+            "-t",
+            "0.1",
+            "-c:a",
+            "pcm_s16be",
+            str(final_path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    part_path = tmp_path / "track.aiff.part"
+    shutil.copyfile(final_path, part_path)
+
+    ok, reason = check_integrity(str(part_path), "aiff")
+
     assert ok, reason

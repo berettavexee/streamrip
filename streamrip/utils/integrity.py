@@ -15,7 +15,37 @@ logger = logging.getLogger("streamrip")
 # retried.
 
 
-def check_integrity(path: str) -> tuple[bool, str]:
+def _open_with_extension_hint(path: str, extension: str):
+    """Open formats whose mutagen detection relies on the filename suffix."""
+    extension = extension.lower().lstrip(".")
+    if extension in ("aif", "aiff"):
+        from mutagen.aiff import AIFF
+
+        return AIFF(path)
+    if extension == "flac":
+        from mutagen.flac import FLAC
+
+        return FLAC(path)
+    if extension == "mp3":
+        from mutagen.mp3 import MP3
+
+        return MP3(path)
+    if extension in ("m4a", "mp4"):
+        from mutagen.mp4 import MP4
+
+        return MP4(path)
+    if extension == "ogg":
+        from mutagen.oggvorbis import OggVorbis
+
+        return OggVorbis(path)
+    if extension == "opus":
+        from mutagen.oggopus import OggOpus
+
+        return OggOpus(path)
+    return None
+
+
+def check_integrity(path: str, extension: str | None = None) -> tuple[bool, str]:
     """Check that a downloaded file is audio streamrip can read.
 
     This catches what the transport cannot: an empty file, or a body that is
@@ -25,6 +55,8 @@ def check_integrity(path: str) -> tuple[bool, str]:
 
     Args:
         path: Absolute path to the audio file on disk.
+        extension: Original filename extension, used when a temporary name such
+            as ``.part`` hides the suffix mutagen needs for format detection.
 
     Returns:
         A ``(ok, reason)`` tuple. ``ok`` is ``True`` when the file passes the
@@ -41,6 +73,8 @@ def check_integrity(path: str) -> tuple[bool, str]:
 
     try:
         audio = mutagen.File(path)
+        if audio is None and extension:
+            audio = _open_with_extension_hint(path, extension)
     except Exception as e:
         return False, f"mutagen cannot open file: {e}"
 

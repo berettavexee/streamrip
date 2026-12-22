@@ -8,6 +8,13 @@ The main evolutions focus on Deezer and the following areas:
 - **Optimization**: The number of API calls has been drastically reduced through the implementation of a caching system. Furthermore, resource-intensive operations (network requests, downloads, stream decryption and post-processing) have been extensively parallelized so that the code is now completely I/O-bound for Deezer. The time savings amount to just a few seconds and are therefore imperceptible to most users; it’s just a personal quirk of mine.
 - **Integrations**: Addition and integration of a few third-party patches intended for the upstream.
 
+## Library workflows
+
+- Resumable track downloads use stable `.part` files plus identity metadata, validated Range responses, byte-count checks and atomic publication; interrupted conversions keep their source representation separate.
+- `rip csv` imports title/artist CSV track lists through the existing Last.fm matching, source fallback, similarity threshold and global dry-run workflow.
+- `rip verify` recursively checks audio read-only, including full ffmpeg FLAC decoding and STREAMINFO MD5 comparison, tag/cover summaries, bounded workers and optional versioned JSON reports.
+- Qobuz albums write `.streamrip-qobuz.json`; `qobuz.download_booklets = true` now activates booklet PDF downloads. `rip qobuz-backfill` plans and backfills existing album folders with dry-run, `%PDF-` validation, collision protection and no audio modifications.
+
 ## Deezer
 
 - Pipe GraphQL API client (`DeezerPipeClient`): authenticates against `auth.deezer.com` via RS256 JWT (6-minute TTL, refreshed automatically with `refresh_token`); used for internal Deezer GraphQL queries not exposed by the public REST or GW APIs
