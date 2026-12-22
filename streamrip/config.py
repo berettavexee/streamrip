@@ -4,6 +4,7 @@ import copy
 import functools
 import logging
 import os
+import tempfile
 from dataclasses import dataclass, fields
 from pathlib import Path
 
@@ -432,17 +433,53 @@ def _is_user_config(path: str) -> bool:
 
 
 def _write_config(path: str, toml: TOMLDocument) -> None:
-    """Write a config file readable by its owner only.
+    """Write a config file atomically, readable by its owner only.
 
-    The file is opened with mode 0600, so a new one is never world-readable,
-    even briefly or under a permissive umask; an existing one is chmodded
-    before it is truncated, so its old contents are not exposed in between.
+    The new contents go to a temporary file (mode 0600) that then replaces the
+    config, so an interrupted or failed write leaves the old one intact. When
+    the file cannot be replaced -- a folder that is not writable, a single file
+    mounted into a container -- it is rewritten in place instead.
 
     Args:
-        path: The config file to write.
+        path: The config file to write. A symlink is kept; its target is written.
         toml: The document to serialize into it.
     """
     contents = dumps(toml)
+    target = os.path.realpath(path)
+    if os.path.exists(target) and os.path.samefile(target, BLANK_CONFIG_PATH):
+        # The packaged template is shared: replacing it would make it private.
+        _write_config_in_place(target, contents)
+        return
+    try:
+        fd, temporary = tempfile.mkstemp(
+            prefix=".streamrip-config-", dir=os.path.dirname(target)
+        )
+    except PermissionError:
+        _write_config_in_place(target, contents)
+        return
+
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(contents)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.replace(temporary, target)
+        except OSError:
+            _write_config_in_place(target, contents)
+            os.unlink(temporary)
+    except BaseException:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+        raise
+
+
+def _write_config_in_place(path: str, contents: str) -> None:
+    """Rewrite a config file that cannot be replaced.
+
+    An existing file is chmodded before it is truncated, so its old contents
+    are not exposed in between.
+    """
     fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
     with os.fdopen(fd, "w") as f:
         if _is_user_config(path):

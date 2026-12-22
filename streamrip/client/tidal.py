@@ -2,17 +2,18 @@ import asyncio
 import base64
 import json
 import logging
-import re
+import shutil
 import time
 from json import JSONDecodeError
 from xml.etree import ElementTree as ET
 
 import aiohttp
+import m3u8
 
 from ..config import Config
 from ..exceptions import NonStreamableError
 from .client import Client
-from .downloadable import TidalDownloadable
+from .downloadable import TidalDashDownloadable, TidalDownloadable
 
 logger = logging.getLogger("streamrip")
 
@@ -24,9 +25,8 @@ CLIENT_SECRET = base64.b64decode(
     "MU5tNUFmREFqeHJnSkZKYktOV0xlQXlLR1ZHbUlOdVhQUExIVlhBdnhBZz0=",
 ).decode("iso-8859-1")
 AUTH = aiohttp.BasicAuth(login=CLIENT_ID, password=CLIENT_SECRET)
-STREAM_URL_REGEX = re.compile(
-    r"#EXT-X-STREAM-INF:BANDWIDTH=\d+,AVERAGE-BANDWIDTH=\d+,CODECS=\"(?!jpeg)[^\"]+\",RESOLUTION=\d+x\d+\n(.+)"
-)
+# The most items the API returns per request
+PAGE_SIZE = 100
 
 QUALITY_MAP = {
     0: "LOW",  # AAC 96kbps
@@ -92,18 +92,7 @@ class TidalClient(Client):
         url = f"{media_type}s/{item_id}"
         item = await self._api_request(url)
         if media_type in ("playlist", "album"):
-            # TODO: move into new method and make concurrent
-            resp = await self._api_request(f"{url}/items")
-            tracks_left = item["numberOfTracks"]
-            if tracks_left > 100:
-                offset = 0
-                while tracks_left > 0:
-                    offset += 100
-                    tracks_left -= 100
-                    items_resp = await self._api_request(
-                        f"{url}/items", {"offset": offset}
-                    )
-                    resp["items"].extend(items_resp["items"])
+            entries = await self._get_all_items(f"{url}/items")
 
             # An album or playlist can list music videos alongside its tracks
             # (an iTunes-era deluxe edition, say: 23 tracks, 25 items). A video
@@ -112,10 +101,10 @@ class TidalClient(Client):
             # that was never an audio track -- one `rip repair` could not fix.
             item["tracks"] = [
                 entry["item"]
-                for entry in resp["items"]
+                for entry in entries
                 if entry.get("type", "track") != "video"
             ]
-            skipped = len(resp["items"]) - len(item["tracks"])
+            skipped = len(entries) - len(item["tracks"])
             if skipped:
                 logger.debug(
                     "TIDAL: skipping %d video item(s) in %s %s",
@@ -125,13 +114,11 @@ class TidalClient(Client):
                 )
         elif media_type == "artist":
             logger.debug("filtering eps")
-            album_resp, ep_resp = await asyncio.gather(
-                self._api_request(f"{url}/albums"),
-                self._api_request(f"{url}/albums", params={"filter": "EPSANDSINGLES"}),
+            albums, eps = await asyncio.gather(
+                self._get_all_items(f"{url}/albums"),
+                self._get_all_items(f"{url}/albums", {"filter": "EPSANDSINGLES"}),
             )
-
-            item["albums"] = album_resp["items"]
-            item["albums"].extend(ep_resp["items"])
+            item["albums"] = albums + eps
         elif media_type == "track":
             use_mp3 = (
                 self.global_config.session.conversion.enabled
@@ -194,11 +181,11 @@ class TidalClient(Client):
         """
         params = {
             "query": query,
-            "limit": limit,
+            "limit": min(limit, PAGE_SIZE),
         }
         assert media_type in ("album", "track", "playlist", "video", "artist")
         resp = await self._api_request(f"search/{media_type}s", params=params)
-        if len(resp["items"]) > 1:
+        if resp["items"]:
             return [resp]
         return []
 
@@ -220,8 +207,30 @@ class TidalClient(Client):
         user_id = self.config.user_id
         if not user_id:
             raise Exception("Tidal user not authenticated — run `rip config --tidal`")
-        resp = await self._api_request(f"users/{user_id}/favorites/{media_type}")
-        return [str(entry["item"]["id"]) for entry in resp.get("items", [])]
+        entries = await self._get_all_items(f"users/{user_id}/favorites/{media_type}")
+        return [str(entry["item"]["id"]) for entry in entries]
+
+    async def _get_all_items(self, path: str, params: dict | None = None) -> list[dict]:
+        """Fetch every page of a listing.
+
+        Args:
+            path: API path of the listing.
+            params: Extra query parameters.
+
+        Returns:
+            The ``items`` of all pages, in order.
+        """
+        items: list[dict] = []
+        offset = 0
+        while True:
+            resp = await self._api_request(path, {**(params or {}), "offset": offset})
+            page = resp.get("items") or []
+            items.extend(page)
+            offset += PAGE_SIZE
+            total = resp.get("totalNumberOfItems")
+            # Without a total, a short page is the last one.
+            if offset >= total if total is not None else len(page) < PAGE_SIZE:
+                return items
 
     async def get_downloadable(self, track_id: str, quality: int):
         """Resolve the download URL for a Tidal track.
@@ -235,7 +244,7 @@ class TidalClient(Client):
             quality (int): Quality level (0=LOW, 1=HIGH, 2=LOSSLESS, 3=HI_RES_LOSSLESS).
 
         Returns:
-            TidalDownloadable: Ready-to-use downloadable object.
+            Downloadable: Ready-to-use downloadable object.
 
         Raises:
             NonStreamableError: If the track cannot be streamed at any quality.
@@ -261,7 +270,18 @@ class TidalClient(Client):
         manifest_mime = resp.get("manifestMimeType", "application/vnd.tidal.bts")
 
         if manifest_mime == "application/dash+xml":
+            if quality > 2 and shutil.which("ffmpeg") is None:
+                logger.warning(
+                    "Tidal hi-res streams need FFmpeg, which is not installed: "
+                    "downloading track %s in CD quality instead",
+                    track_id,
+                )
+                return await self.get_downloadable(track_id, 2)
             manifest = self._parse_dash_manifest(manifest_b64)
+            logger.debug(manifest)
+            return TidalDashDownloadable(
+                self.session, manifest["urls"], manifest["codecs"]
+            )
         else:
             try:
                 manifest = json.loads(base64.b64decode(manifest_b64).decode("utf-8"))
@@ -290,19 +310,20 @@ class TidalClient(Client):
         )
 
     def _parse_dash_manifest(self, manifest_b64: str) -> dict:
-        """Parse a base64-encoded MPEG-DASH XML manifest into BTS-compatible format.
+        """Parse a base64-encoded MPEG-DASH XML manifest.
 
         Tidal switched from proprietary BTS JSON manifests to MPEG-DASH for
         HI_RES_LOSSLESS streams when they dropped MQA. This method extracts
-        the segment URL list from the DASH SegmentTimeline so the rest of the
-        download pipeline can treat it like any other multi-URL stream.
+        the segment URL list from the DASH SegmentTimeline. The initialization
+        segment comes first: it holds the codec setup, without which the media
+        segments cannot be decoded.
 
         Args:
             manifest_b64 (str): Base64-encoded DASH XML string from the API response.
 
         Returns:
-            dict: A manifest-shaped dict with "urls" (list of segment URLs),
-                  "codecs", and "encryptionType" keys.
+            dict: A manifest-shaped dict with "urls" (every segment URL, in order)
+                  and "codecs" keys.
 
         Raises:
             Exception: If the XML is malformed or required elements are missing.
@@ -328,30 +349,33 @@ class TidalClient(Client):
         media_template = segment_template.get("media")
         if media_template is None:
             raise Exception("No 'media' attribute in SegmentTemplate of DASH manifest")
-        start_number = int(segment_template.get("startNumber", "0"))
+        initialization = segment_template.get("initialization")
+        if initialization is None:
+            raise Exception("No initialization segment in DASH manifest")
+        start_number = int(segment_template.get("startNumber", "1"))
 
         timeline = segment_template.find("mpd:SegmentTimeline", ns)
         if timeline is None:
             raise Exception("No SegmentTimeline found in DASH manifest")
 
-        segment_urls = []
+        segment_urls = [initialization]
         segment_number = start_number
         for seg in timeline.findall("mpd:S", ns):
             repeat = int(seg.get("r", "0"))
-            # r=0 → 1 segment, r=N → N+1 segments, r=-1 → handled as 1
-            count = max(repeat + 1, 1)
-            for _ in range(count):
+            if repeat < 0:
+                # "Until the end of the period": guessing would truncate the track.
+                raise Exception("Open-ended SegmentTimeline in DASH manifest")
+            # r=0 → 1 segment, r=N → N+1 segments
+            for _ in range(repeat + 1):
                 segment_urls.append(
                     media_template.replace("$Number$", str(segment_number))
                 )
                 segment_number += 1
 
-        return {
-            "urls": segment_urls,
-            "codecs": codecs,
-            "encryptionType": "NONE",
-            "mimeType": f"audio/{codecs}",
-        }
+        if len(segment_urls) == 1:
+            raise Exception("Empty SegmentTimeline in DASH manifest")
+
+        return {"urls": segment_urls, "codecs": codecs}
 
     async def get_video_file_url(self, video_id: str) -> str:
         """Get the HLS video stream url.
@@ -377,13 +401,17 @@ class TidalClient(Client):
                 f"Tidal video {video_id}: manifest contains no stream URLs"
             )
         async with self.session.get(urls[0]) as stream_resp:
-            available_urls = await stream_resp.json()
-        available_urls.encoding = "utf-8"
+            stream_resp.raise_for_status()
+            playlist = m3u8.loads(await stream_resp.text("utf-8"), uri=urls[0])
 
-        # Highest resolution is last
-        *_, last_match = STREAM_URL_REGEX.finditer(available_urls.text)
-
-        return last_match.group(1)
+        variants = [p for p in playlist.playlists if p.stream_info.resolution]
+        if not variants:
+            raise NonStreamableError(f"Tidal video {video_id}: no video stream found")
+        best = max(
+            variants,
+            key=lambda p: (p.stream_info.resolution, p.stream_info.bandwidth or 0),
+        )
+        return best.absolute_uri
 
     # ---------- Login Utilities ---------------
 
@@ -517,11 +545,11 @@ class TidalClient(Client):
         :param params:
         :rtype: dict
         """
-        if params is None:
-            params = {}
-
-        params["countryCode"] = self.config.country_code
-        params["limit"] = 100
+        params = {
+            "limit": PAGE_SIZE,
+            **(params or {}),
+            "countryCode": self.config.country_code,
+        }
 
         async with self.rate_limiter:
             async with self.session.get(

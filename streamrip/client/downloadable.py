@@ -758,6 +758,83 @@ class TidalDownloadable(Downloadable):
             return dec_bytes
 
 
+class TidalDashDownloadable(Downloadable):
+    """A Tidal stream split into fragmented MP4 segments (hi-res FLAC).
+
+    Args:
+        session: The client's HTTP session.
+        urls: Every segment URL in order, the initialization segment first.
+        codec: The codec named by the manifest.
+    """
+
+    def __init__(self, session: aiohttp.ClientSession, urls: list[str], codec: str):
+        self.session = session
+        self.source = "tidal"
+        self.urls = urls
+        self.url = urls[0]
+        self.extension = "flac" if codec.lower() == "flac" else "m4a"
+
+    async def size(self) -> int:
+        # The manifest gives no size, and a HEAD per segment is not worth it for
+        # a progress bar.
+        return 0
+
+    async def _download(self, path: str, callback):
+        if shutil.which("ffmpeg") is None:
+            raise NonStreamableError("FFmpeg is needed to download Tidal hi-res audio")
+
+        # Segments are only playable once joined, and a partial set cannot be
+        # resumed safely: an interrupted download starts over.
+        segments_path = f"{path}.segments"
+        try:
+            async with aiofiles.open(segments_path, "wb") as file:
+                for url in self.urls:
+                    async with self.session.get(url) as resp:
+                        resp.raise_for_status()
+                        async for chunk in resp.content.iter_chunked(2**17):
+                            await file.write(chunk)
+                            callback(len(chunk))
+            await self._extract_audio(segments_path, path)
+        except BaseException:  # CancelledError too: see fast_async_download
+            discard_partial_file(path)
+            raise
+        finally:
+            discard_partial_file(segments_path)
+
+    async def _extract_audio(self, source: str, destination: str) -> None:
+        """Move the audio from the MP4 container to the final one.
+
+        FLAC is encoded again, which is lossless: a stream copy would keep the
+        header made for streaming, whose sample count and MD5 may be zero. Such
+        a file has no known duration and cannot be verified.
+        """
+        if self.extension == "flac":
+            output = ("-c:a", "flac", "-f", "flac")
+        else:
+            output = ("-c:a", "copy", "-f", "ipod")
+        # "file:" keeps a ":" in a relative path from being read as a protocol.
+        proc = await asyncio.create_subprocess_exec(
+            *("ffmpeg", "-y", "-loglevel", "error", "-xerror"),
+            *("-i", f"file:{source}", "-map", "0:a:0"),
+            *output,
+            f"file:{destination}",
+            stdin=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            _, stderr = await proc.communicate()
+        except BaseException:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            raise
+        if proc.returncode != 0:
+            raise NonStreamableError(
+                f"FFmpeg could not read the Tidal stream: "
+                f"{stderr.decode(errors='replace').strip()}"
+            )
+
+
 class SoundcloudDownloadable(Downloadable):
     def __init__(self, session, info: dict):
         self.session = session
@@ -775,8 +852,12 @@ class SoundcloudDownloadable(Downloadable):
     async def _get_segments(self):
         if self._segments is None:
             async with self.session.get(self.url) as resp:
+                resp.raise_for_status()
                 content = await resp.text("utf-8")
-            self._segments = m3u8.loads(content).segments
+            segments = m3u8.loads(content).segments
+            if not segments:
+                raise NonStreamableError("SoundCloud stream has no audio segments")
+            self._segments = segments
             self._size = len(self._segments)
         return self._segments
 
@@ -854,6 +935,9 @@ async def concat_audio_files(paths: list[str], out: str, ext: str, max_files_ope
     """
     if shutil.which("ffmpeg") is None:
         raise Exception("FFmpeg must be installed.")
+
+    if not paths:
+        raise ValueError("No audio files to concatenate")
 
     # Base case
     if len(paths) == 1:

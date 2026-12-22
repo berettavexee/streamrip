@@ -386,12 +386,15 @@ class QobuzClient(Client):
         epoint = "album/getFeatured"
         return await self._paginate(epoint, params, limit=limit)
 
-    async def get_user_favorites(self, media_type: str, limit: int = 500) -> list[dict]:
+    async def get_user_favorites(
+        self, media_type: str, limit: int | None = 500
+    ) -> list[dict]:
         assert media_type in ("track", "artist", "album")
         params = {"type": f"{media_type}s"}
         epoint = "favorite/getUserFavorites"
 
-        return await self._paginate(epoint, params, limit=limit)
+        # The answer is keyed by the type asked for, not by the endpoint's name.
+        return await self._paginate(epoint, params, limit=limit, key=f"{media_type}s")
 
     async def get_user_playlists(self, limit: int = 500) -> list[dict]:
         epoint = "playlist/getUserPlaylists"
@@ -412,10 +415,10 @@ class QobuzClient(Client):
         if media_type not in ("tracks", "albums", "artists"):
             raise ValueError(f"Unsupported Qobuz favorites type: {media_type!r}")
         singular = media_type.rstrip("s")  # "tracks" → "track", "artists" → "artist"
-        pages = await self.get_user_favorites(singular)
+        pages = await self.get_user_favorites(singular, limit=None)
         ids: list[str] = []
         for page in pages:
-            for item in page.get("favorites", {}).get("items", []):
+            for item in page.get(media_type, {}).get("items", []):
                 ids.append(str(item["id"]))
         return ids
 
@@ -449,25 +452,28 @@ class QobuzClient(Client):
         self,
         epoint: str,
         params: dict,
-        limit: int = 500,
+        limit: int | None = 500,
+        key: str | None = None,
     ) -> list[dict]:
         """Paginate search results.
 
         params:
             limit: If None, all the results are yielded. Otherwise a maximum
             of `limit` results are yielded.
+            key: The field of the response holding the results. Defaults to the
+            plural of the endpoint's first component.
 
         Returns
         -------
             Generator that yields (status code, response) tuples
         """
-        params.update({"limit": limit})
+        params.update({"limit": 500 if limit is None else limit})
         status, page = await self._api_request(epoint, params)
         if status != 200:
             raise NonStreamableError(f"Qobuz API error on {epoint}. Status: {status}")
         logger.debug("paginate: initial request made with status %d", status)
         # albums, tracks, etc.
-        key = epoint.split("/")[0] + "s"
+        key = key or epoint.split("/")[0] + "s"
         items = page.get(key, {})
         total = items.get("total", 0)
         if limit is not None and limit < total:

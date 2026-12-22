@@ -4,13 +4,13 @@ import asyncio
 import json
 import os
 import re
-import tempfile
+import uuid
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 import aiofiles
 
-from .filepath_utils import clean_filename
+from .filepath_utils import clean_filename, truncate_str
 from .metadata import AlbumMetadata
 
 SIDECAR_NAME = ".streamrip-qobuz.json"
@@ -116,11 +116,47 @@ def read_sidecar(folder: str) -> dict | None:
     return data
 
 
+def _temporary_path(directory: str, kind: str) -> str:
+    """Name a temporary file to publish into an album folder.
+
+    Not mkstemp: its files are readable by their owner only, and published ones
+    would stay so. A media server sharing the library could not read them.
+    """
+    return os.path.join(directory, f".streamrip-{kind}-{uuid.uuid4().hex}")
+
+
+def _publish_new_file(temporary: str, destination: str) -> None:
+    """Move a finished file to ``destination`` without overwriting anything.
+
+    Raises:
+        FileExistsError: If the destination already exists.
+    """
+    try:
+        # A hard link publishes the complete temporary file atomically and,
+        # unlike os.replace, refuses to overwrite a destination created while
+        # the network request was running.
+        os.link(temporary, destination)
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        pass  # no hard links here (exFAT, some network shares)
+
+    # Claim the name first, which fails if it is taken, then replace the claim.
+    with open(destination, "xb"):
+        pass
+    try:
+        os.replace(temporary, destination)
+    except BaseException:
+        os.unlink(destination)
+        raise
+
+
 def _atomic_json_write(path: str, data: dict) -> None:
     directory = os.path.dirname(path)
-    fd, temporary = tempfile.mkstemp(prefix=".streamrip-sidecar-", dir=directory)
+    temporary = _temporary_path(directory, "sidecar")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with open(temporary, "x", encoding="utf-8") as handle:
             json.dump(data, handle, ensure_ascii=False, indent=2, sort_keys=True)
             handle.write("\n")
         os.replace(temporary, path)
@@ -159,7 +195,7 @@ def _booklet_name(goodie: dict, index: int) -> str:
     name = clean_filename(str(raw)).strip() or f"booklet-{index}"
     if name.lower().endswith(".pdf"):
         name = name[:-4]
-    name = name[:120].rstrip(" .") or f"booklet-{index}"
+    name = truncate_str(name[:120], 240).rstrip(" .") or f"booklet-{index}"
     return f"{name}.pdf"
 
 
@@ -331,15 +367,12 @@ async def build_backfill_plan(
 async def _download_pdf(session, url: str, destination: str) -> bool:
     """Download and validate one PDF; return False if destination appeared first."""
     directory = os.path.dirname(destination)
-    fd, temporary = await asyncio.to_thread(
-        tempfile.mkstemp, prefix=".streamrip-booklet-", dir=directory
-    )
-    await asyncio.to_thread(os.close, fd)
+    temporary = _temporary_path(directory, "booklet")
     try:
         async with session.get(url, allow_redirects=True) as resp:
             resp.raise_for_status()
             prefix = bytearray()
-            async with aiofiles.open(temporary, "wb") as handle:
+            async with aiofiles.open(temporary, "xb") as handle:
                 async for chunk in resp.content.iter_chunked(65536):
                     if len(prefix) < 5:
                         prefix.extend(chunk[: 5 - len(prefix)])
@@ -349,10 +382,7 @@ async def _download_pdf(session, url: str, destination: str) -> bool:
         if prefix != b"%PDF-":
             raise BackfillError("response does not have a %PDF- header")
         try:
-            # A hard link publishes the complete temporary file atomically and,
-            # unlike os.replace, refuses to overwrite a destination created
-            # while the network request was running.
-            await asyncio.to_thread(os.link, temporary, destination)
+            await asyncio.to_thread(_publish_new_file, temporary, destination)
         except FileExistsError:
             return False
         return True

@@ -347,6 +347,8 @@ async def file(ctx, path):
 
         rip file urls.txt
     """
+    if ctx.obj["config"] is None:
+        return
     try:
         with ctx.obj["config"] as cfg:
             async with Main(cfg) as main:
@@ -575,6 +577,8 @@ def database_browse(ctx, table):
     """
     from rich.table import Table
 
+    if ctx.obj["config"] is None:
+        return
     cfg: Config = ctx.obj["config"]
 
     if table.lower() == "downloads":
@@ -770,6 +774,8 @@ async def search(ctx, first, output_file, num_results, source, media_type, query
 
         rip search qobuz album 'rumours'
     """
+    if ctx.obj["config"] is None:
+        return
     if first and output_file:
         console.print("Cannot choose --first and --output-file!")
         return
@@ -838,6 +844,8 @@ async def csv(ctx, source, fallback_source, path):
 async def lastfm(ctx, source, fallback_source, url):
     """Download tracks from a last.fm playlist."""
     config = ctx.obj["config"]
+    if config is None:
+        return
     if source is not None:
         config.session.lastfm.source = source
     if fallback_source is not None:
@@ -856,6 +864,8 @@ async def lastfm(ctx, source, fallback_source, url):
 @coro
 async def id(ctx, source, media_type, id):
     """Download an item by ID."""
+    if ctx.obj["config"] is None:
+        return
     with ctx.obj["config"] as cfg:
         async with Main(cfg) as main:
             await main.add_by_id(source, media_type, id)

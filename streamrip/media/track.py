@@ -10,7 +10,7 @@ from ..client.downloadable import discard_partial_file
 from ..config import Config
 from ..db import Database
 from ..exceptions import NonStreamableError
-from ..filepath_utils import clean_filename
+from ..filepath_utils import MAX_NAME_BYTES, clean_filename, truncate_str
 from ..metadata import (
     TAGGABLE_EXTENSIONS,
     AlbumMetadata,
@@ -24,6 +24,10 @@ from .media import DownloadStats, Media, Pending
 from .semaphore import global_download_semaphore
 
 logger = logging.getLogger("streamrip")
+
+# Room kept in a file name for what is added to it. The longest is
+# ".flac.part.encrypted.meta" (25 bytes), while a download is in progress.
+SUFFIX_BYTES = 32
 
 # Waits before the second and third download attempts. Most failures are
 # transient -- a dropped connection, a CDN that refuses for a moment -- and an
@@ -449,6 +453,7 @@ class Track(Media):
         )
         if c.truncate_to > 0 and len(track_path) > c.truncate_to:
             track_path = track_path[: c.truncate_to]
+        track_path = truncate_str(track_path, MAX_NAME_BYTES - SUFFIX_BYTES)
 
         self.download_path = os.path.join(
             self.folder,

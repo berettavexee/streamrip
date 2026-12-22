@@ -25,6 +25,18 @@ The main evolutions focus on Deezer and the following areas:
 - Network, metadata and tagging errors now record the track as failed, so `rip repair` can retry it; a failing size request no longer cancels the download.
 - One album failing no longer abandons the rest of an artist's or label's discography.
 
+## Tidal and robustness
+
+- Tidal hi-res tracks (quality 3, DASH) are downloaded in full. Only the first segment used to be fetched, without the initialization segment. They need FFmpeg; without it, the track is downloaded in CD quality.
+- Tidal favorites, artist discographies, albums and playlists are read to the last page instead of stopping at 100 items or at the track count.
+- A Tidal search with a single result returns it, and the requested number of results is respected.
+- Qobuz favorites are read from the field named after the requested type, and past 500 items.
+- Long titles leave room for the extension and the temporary suffixes, and each folder name is limited to 255 bytes. Long Japanese, Chinese or Korean titles used to fail.
+- `rip file`, `search`, `id`, `lastfm` and `database browse` stop cleanly when the config cannot be read.
+- A SoundCloud stream without segments is reported as an error instead of recursing until Python gives up.
+- Booklets and Qobuz sidecars follow the user's umask instead of being private, and booklets can be saved on filesystems without hard links (exFAT).
+- The config is written to a temporary file that then replaces it, so an interrupted write no longer corrupts it.
+
 ## Deezer
 
 - Pipe GraphQL API client (`DeezerPipeClient`): authenticates against `auth.deezer.com` via RS256 JWT (6-minute TTL, refreshed automatically with `refresh_token`); used for internal Deezer GraphQL queries not exposed by the public REST or GW APIs
