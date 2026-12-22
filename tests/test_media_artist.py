@@ -312,3 +312,35 @@ async def test_pending_artist_resolve_returns_none_on_metadata_error():
     result = await pa.resolve()
 
     assert result is None
+
+
+# ---------------------------------------------------------------------------
+# One failing album must not abandon the others
+# ---------------------------------------------------------------------------
+
+
+async def test_download_async_continues_after_an_album_error(caplog):
+    good = [_mock_album(title=f"A{i}") for i in range(24)]
+    pending = [_pending_album_mock(a) for a in good]
+    broken = _pending_album_mock()
+    broken.id = "broken-id"
+    broken.resolve = AsyncMock(side_effect=OSError("502"))
+
+    await _artist(albums=[broken, *pending]).download()
+
+    for album in good:
+        album.rip.assert_awaited_once()
+    assert "broken-id" in caplog.text
+
+
+async def test_resolve_then_download_continues_after_errors():
+    good = _mock_album(title="Good")
+    bad_rip = _mock_album(title="Bad")
+    bad_rip.rip = AsyncMock(side_effect=OSError("disk"))
+    bad_resolve = _pending_album_mock()
+    bad_resolve.resolve = AsyncMock(side_effect=OSError("502"))
+    albums = [bad_resolve, _pending_album_mock(bad_rip), _pending_album_mock(good)]
+
+    await _artist(albums=albums)._resolve_then_download(_filter_conf())
+
+    good.rip.assert_awaited_once()

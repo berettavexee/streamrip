@@ -1663,3 +1663,29 @@ async def test_parse_lastfm_html_warns_when_no_tracks(caplog):
     assert title == "Empty Playlist"
     assert pairs == []
     assert any("no tracks" in r.message for r in caplog.records)
+
+
+@pytest.mark.parametrize("failing", ["fetch", "metadata", "downloadable"])
+async def test_playlist_track_records_unexpected_errors(failing):
+    """A network or parsing error must leave a trace for `rip repair`."""
+    from streamrip.media.playlist import PendingPlaylistTrack
+
+    error = OSError("connection reset")
+    client = MagicMock(source="deezer")
+    client.get_track_for_playlist = AsyncMock(
+        return_value={}, side_effect=error if failing == "fetch" else None
+    )
+    client.get_downloadable = AsyncMock(side_effect=error)
+    db = MagicMock()
+    db.downloaded.return_value = False
+    pending = PendingPlaylistTrack("7", client, MagicMock(), "/dl", "PL", 1, db)
+
+    with (
+        patch("streamrip.media.playlist.AlbumMetadata") as album,
+        patch("streamrip.media.playlist.TrackMetadata"),
+    ):
+        if failing == "metadata":
+            album.from_track_resp.side_effect = KeyError("title")
+        assert await pending.resolve() is None
+
+    db.set_failed.assert_called_once_with("deezer", "track", "7")

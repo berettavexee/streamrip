@@ -1,6 +1,33 @@
+import logging
 import os
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable
 from dataclasses import dataclass, field
+from typing import TypeVar
+
+logger = logging.getLogger("streamrip")
+
+T = TypeVar("T")
+
+
+async def log_errors(awaitable: Awaitable[T], description: str) -> T | None:
+    """Await one item of a group, logging its failure instead of raising.
+
+    ``asyncio.gather`` propagates the first exception, so without this one
+    album failing on a network error abandoned the rest of the discography.
+
+    Args:
+        awaitable: The work to run.
+        description: What it does, for the log line.
+
+    Returns:
+        The awaitable's result, or None when it raised.
+    """
+    try:
+        return await awaitable
+    except Exception as e:
+        logger.error("Error %s: %s: %s", description, type(e).__name__, e)
+        return None
 
 
 @dataclass

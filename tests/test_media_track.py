@@ -1460,3 +1460,90 @@ def test_format_folder_clips_quality_to_meta():
     meta.format_folder_path.assert_called_once_with(
         ps.config.session.filepaths.folder_format, 1, None
     )
+
+
+# ---------------------------------------------------------------------------
+# Every failure is recorded, so `rip repair` can retry it
+# ---------------------------------------------------------------------------
+
+
+async def test_download_survives_a_failing_size_request():
+    """size() may issue a HEAD; it only feeds the progress bar."""
+    t = _track()
+    t.downloadable.size = AsyncMock(side_effect=OSError("HEAD 503"))
+
+    with (
+        patch(
+            "streamrip.media.track.global_download_semaphore",
+            return_value=_async_cm(),
+        ),
+        patch(
+            "streamrip.media.track.get_progress_callback", return_value=_sync_cm()
+        ) as progress,
+    ):
+        await t.download()
+
+    t.downloadable.download.assert_awaited_once()
+    assert progress.call_args.args[1] == 0
+    t.db.set_failed.assert_not_called()
+
+
+@pytest.mark.parametrize("phase", ["preprocess", "postprocess"])
+async def test_rip_records_unforeseen_failures(phase):
+    t = _track()
+    stats = DownloadStats()
+    phases = {
+        name: AsyncMock(side_effect=OSError("boom") if name == phase else None)
+        for name in ("preprocess", "download", "postprocess")
+    }
+
+    with patch.multiple(Track, **phases):
+        with pytest.raises(OSError, match="boom"):
+            await t.rip(stats)
+
+    t.db.set_failed.assert_called_once_with("deezer", "track", "track-42")
+    t.db.set_downloaded.assert_not_called()
+    assert stats.tracks_failed == 1
+
+
+async def test_rip_records_a_tagging_failure():
+    t = _track()
+
+    with (
+        patch.multiple(Track, preprocess=AsyncMock(), download=AsyncMock()),
+        patch("streamrip.media.track.check_integrity", return_value=(True, "")),
+        patch(
+            "streamrip.media.track.tag_file",
+            AsyncMock(side_effect=Exception("Cover art too big for FLAC")),
+        ),
+        pytest.raises(Exception, match="too big"),
+    ):
+        await t.rip()
+
+    t.db.set_failed.assert_called_once_with("deezer", "track", "track-42")
+    t.db.set_downloaded.assert_not_called()
+
+
+@pytest.mark.parametrize("failing", ["get_metadata", "get_downloadable"])
+@pytest.mark.parametrize("kind", ["album track", "single"])
+async def test_resolve_records_network_errors(kind, failing):
+    """Only NonStreamableError used to be recorded, not a dropped connection."""
+    client = MagicMock(source="deezer")
+    client.get_metadata = AsyncMock(return_value={})
+    client.get_downloadable = AsyncMock(return_value=_downloadable())
+    setattr(client, failing, AsyncMock(side_effect=OSError("connection reset")))
+    config, db = _config(), _db()
+    config.session.deezer.quality = 2
+    pending = (
+        PendingSingle("7", client, config, db)
+        if kind == "single"
+        else PendingTrack("7", MagicMock(), client, config, "/dl", db, None)
+    )
+
+    with (
+        patch("streamrip.media.track.AlbumMetadata"),
+        patch("streamrip.media.track.TrackMetadata"),
+    ):
+        assert await pending.resolve() is None
+
+    db.set_failed.assert_called_once_with("deezer", "track", "7")

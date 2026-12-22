@@ -180,3 +180,14 @@ async def test_pending_label_resolve_returns_none_on_metadata_error():
     result = await pl.resolve()
 
     assert result is None
+
+
+async def test_download_continues_after_an_album_error():
+    broken = _pending_album()
+    broken.resolve = AsyncMock(side_effect=OSError("502"))
+    good = [_album_mock() for _ in range(12)]
+
+    await _label([broken, *(_pending_album(a) for a in good)]).download()
+
+    for album in good:
+        album.rip.assert_awaited_once()

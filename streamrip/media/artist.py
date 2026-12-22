@@ -10,7 +10,7 @@ from ..db import Database
 from ..exceptions import NonStreamableError
 from ..metadata import ArtistMetadata
 from .album import Album, PendingAlbum
-from .media import DownloadStats, Media, Pending
+from .media import DownloadStats, Media, Pending, log_errors
 
 logger = logging.getLogger("streamrip")
 
@@ -54,12 +54,19 @@ class Artist(Media):
         of all albums to remove repeated items.
         """
         resolved_or_none: list[Album | None] = await asyncio.gather(
-            *[album.resolve() for album in self.albums]
+            *[
+                log_errors(album.resolve(), f"resolving album {album.id}")
+                for album in self.albums
+            ]
         )
         resolved = [a for a in resolved_or_none if a is not None]
         filtered_albums = self._apply_filters(resolved, filters)
         batches = self.batch(
-            [a.rip(stats) for a in filtered_albums], RESOLVE_CHUNK_SIZE
+            [
+                log_errors(a.rip(stats), f"downloading album '{a.meta.album}'")
+                for a in filtered_albums
+            ],
+            RESOLVE_CHUNK_SIZE,
         )
         for batch in batches:
             await asyncio.gather(*batch)
@@ -74,7 +81,10 @@ class Artist(Media):
             await album.rip(stats)
 
         batches = self.batch(
-            [_rip(album) for album in self.albums],
+            [
+                log_errors(_rip(album), f"downloading album {album.id}")
+                for album in self.albums
+            ],
             RESOLVE_CHUNK_SIZE,
         )
         for batch in batches:

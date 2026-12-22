@@ -55,20 +55,23 @@ class PendingPlaylistTrack(Pending):
         # `rip repair` to retry.
         try:
             resp = await self.client.get_track_for_playlist(self.id)
-        except NonStreamableError as e:
+        except Exception as e:
             logger.error(f"Could not stream track {self.id}: {e}")
             self.db.set_failed(self.client.source, "track", self.id)
             return None
 
-        album = AlbumMetadata.from_track_resp(resp, self.client.source)
-        if album is None:
-            logger.error(
-                f"Track ({self.id}) not available for stream on {self.client.source}",
+        try:
+            album = AlbumMetadata.from_track_resp(resp, self.client.source)
+            meta = (
+                TrackMetadata.from_resp(album, self.client.source, resp)
+                if album is not None
+                else None
             )
+        except Exception as e:
+            logger.error(f"Error building metadata for track {self.id}: {e}")
             self.db.set_failed(self.client.source, "track", self.id)
             return None
-        meta = TrackMetadata.from_resp(album, self.client.source, resp)
-        if meta is None:
+        if album is None or meta is None:
             logger.error(
                 f"Track ({self.id}) not available for stream on {self.client.source}",
             )
@@ -78,7 +81,7 @@ class PendingPlaylistTrack(Pending):
         quality = self.config.session.get_source(self.client.source).quality
         try:
             downloadable = await self.client.get_downloadable(self.id, quality)
-        except NonStreamableError as e:
+        except Exception as e:
             logger.error(f"Error fetching download info for track {self.id}: {e}")
             self.db.set_failed(self.client.source, "track", self.id)
             return None

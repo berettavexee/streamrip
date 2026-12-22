@@ -113,6 +113,11 @@ class Track(Media):
                 if stats is not None:
                     stats.record_success(self.download_path)
             except Exception:
+                # download() and postprocess() record the failures they
+                # foresee; this catches the rest (tagging, an unwritable
+                # folder), which `rip repair` could otherwise never retry.
+                # Recording the same id twice is a no-op.
+                self.db.set_failed(self.downloadable.source, "track", self.meta.info.id)
                 if stats is not None:
                     stats.record_failure()
                 raise
@@ -129,6 +134,18 @@ class Track(Media):
         os.makedirs(self.folder, exist_ok=True)
         if self.is_single:
             add_title(self.meta.title)
+
+    async def _expected_size(self) -> int:
+        """Return the download's size for the progress bar, 0 when unknown.
+
+        The size is cosmetic, but finding it out may take a request (a HEAD on
+        the CDN). Its failure must not cost the track its download attempts.
+        """
+        try:
+            return await self.downloadable.size()
+        except Exception as e:
+            logger.debug("Could not get the size of '%s': %s", self.meta.title, e)
+            return 0
 
     async def download(self, stats: DownloadStats | None = None):
         """Download the audio file to :attr:`download_path`.
@@ -177,7 +194,7 @@ class Track(Media):
                 delay = None
                 with get_progress_callback(
                     self.config.session.cli.progress_bars,
-                    await self.downloadable.size(),
+                    await self._expected_size(),
                     label,
                 ) as callback:
                     try:
@@ -234,7 +251,7 @@ class Track(Media):
                         label = f"Track {self.meta.tracknumber} (q{fallback_q})"
                         with get_progress_callback(
                             self.config.session.cli.progress_bars,
-                            await self.downloadable.size(),
+                            await self._expected_size(),
                             label,
                         ) as callback:
                             self.downloadable.resume = True
@@ -480,7 +497,7 @@ class PendingTrack(Pending):
         # `rip repair` has nothing to retry.
         try:
             resp = await self.client.get_metadata(self.id, "track")
-        except NonStreamableError as e:
+        except Exception as e:
             logger.error(f"Track {self.id} not available for stream on {source}: {e}")
             self.db.set_failed(source, "track", self.id)
             return None
@@ -500,7 +517,7 @@ class PendingTrack(Pending):
         quality = self.config.session.get_source(source).quality
         try:
             downloadable = await self.client.get_downloadable(self.id, quality)
-        except NonStreamableError as e:
+        except Exception as e:
             logger.error(
                 f"Error getting downloadable data for track {meta.tracknumber} [{self.id}]: {e}"
             )
@@ -549,7 +566,7 @@ class PendingSingle(Pending):
         # here stays retryable by `rip repair` instead of vanishing.
         try:
             resp = await self.client.get_metadata(self.id, "track")
-        except NonStreamableError as e:
+        except Exception as e:
             logger.error(f"Error fetching track {self.id}: {e}")
             self.db.set_failed(self.client.source, "track", self.id)
             return None
@@ -557,7 +574,7 @@ class PendingSingle(Pending):
         try:
             album = AlbumMetadata.from_track_resp(resp, self.client.source)
         except Exception as e:
-            logger.error(f"Error building album metadata for track {id=}: {e}")
+            logger.error(f"Error building album metadata for track {self.id}: {e}")
             self.db.set_failed(self.client.source, "track", self.id)
             return None
 
@@ -571,7 +588,7 @@ class PendingSingle(Pending):
         try:
             meta = TrackMetadata.from_resp(album, self.client.source, resp)
         except Exception as e:
-            logger.error(f"Error building track metadata for track {id=}: {e}")
+            logger.error(f"Error building track metadata for track {self.id}: {e}")
             self.db.set_failed(self.client.source, "track", self.id)
             return None
 
@@ -594,7 +611,7 @@ class PendingSingle(Pending):
         # hundreds of covers for files that were never written.
         try:
             downloadable = await self.client.get_downloadable(self.id, quality)
-        except NonStreamableError as e:
+        except Exception as e:
             logger.error(f"Error getting downloadable for track {self.id}: {e}")
             self.db.set_failed(self.client.source, "track", self.id)
             return None

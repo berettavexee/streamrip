@@ -17,11 +17,13 @@ The main evolutions focus on Deezer and the following areas:
 - Embedded and saved artwork now defaults to a 600 px maximum width/height, configurable through `embed_max_width` and `saved_max_width` in `[artwork]`; `-1` preserves the original dimensions.
 - The project now requires Python 3.12 or newer and Pillow 13.0.0 or newer, addressing the Pillow 12.3.0 security advisories.
 
-## Security
+## Security and failure tracking
 
 - Qobuz and Tidal credentials are sent with API requests only. They were default headers of the session shared with downloads, so CDNs, cover hosts and booklet hosts received them too.
 - A playlist named `..` no longer writes outside the download folder.
 - The update notice gives this fork's install command instead of the one that replaces it with the upstream release.
+- Network, metadata and tagging errors now record the track as failed, so `rip repair` can retry it; a failing size request no longer cancels the download.
+- One album failing no longer abandons the rest of an artist's or label's discography.
 
 ## Deezer
 
