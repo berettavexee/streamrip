@@ -13,6 +13,14 @@ from streamrip.rip.main import Main
 from streamrip.utils.csv_input import CsvParseError, parse_csv
 
 
+@pytest.fixture(autouse=True)
+def _no_logging_during_cli_invoke():
+    """Keep pytest's logging plugin from closing Click's captured stdout."""
+    logging.disable(logging.CRITICAL)
+    yield
+    logging.disable(logging.NOTSET)
+
+
 def test_parse_csv_bom_aliases_extra_columns_and_duration_ms(tmp_path):
     path = tmp_path / "My Mix.csv"
     path.write_text(
@@ -183,39 +191,35 @@ async def test_main_resolve_csv_logs_in_configured_sources():
 
 
 def test_csv_cli_options_and_rip_workflow(tmp_path):
-    logging.disable(logging.CRITICAL)
-    try:
-        path = tmp_path / "mix.csv"
-        path.write_text("title,artist\nSong,Artist\n", encoding="utf-8")
-        cfg = _config(tmp_path / "dl")
-        cfg.__enter__.return_value = cfg
-        cfg.__exit__.return_value = False
-        main = MagicMock()
-        main.__aenter__ = AsyncMock(return_value=main)
-        main.__aexit__ = AsyncMock(return_value=None)
-        main.resolve_csv = AsyncMock()
-        main.rip = AsyncMock()
+    path = tmp_path / "mix.csv"
+    path.write_text("title,artist\nSong,Artist\n", encoding="utf-8")
+    cfg = _config(tmp_path / "dl")
+    cfg.__enter__.return_value = cfg
+    cfg.__exit__.return_value = False
+    main = MagicMock()
+    main.__aenter__ = AsyncMock(return_value=main)
+    main.__aexit__ = AsyncMock(return_value=None)
+    main.resolve_csv = AsyncMock()
+    main.rip = AsyncMock()
 
-        with patch("streamrip.rip.cli.Main", return_value=main):
-            result = CliRunner().invoke(
-                csv_command,
-                [
-                    str(path),
-                    "--source",
-                    "qobuz",
-                    "--fallback-source",
-                    "deezer",
-                ],
-                obj={"config": cfg},
-            )
+    with patch("streamrip.rip.cli.Main", return_value=main):
+        result = CliRunner().invoke(
+            csv_command,
+            [
+                str(path),
+                "--source",
+                "qobuz",
+                "--fallback-source",
+                "deezer",
+            ],
+            obj={"config": cfg},
+        )
 
-        assert result.exit_code == 0, result.output
-        assert cfg.session.lastfm.source == "qobuz"
-        assert cfg.session.lastfm.fallback_source == "deezer"
-        main.resolve_csv.assert_awaited_once_with(str(path))
-        main.rip.assert_awaited_once_with()
-    finally:
-        logging.disable(logging.NOTSET)
+    assert result.exit_code == 0, result.output
+    assert cfg.session.lastfm.source == "qobuz"
+    assert cfg.session.lastfm.fallback_source == "deezer"
+    main.resolve_csv.assert_awaited_once_with(str(path))
+    main.rip.assert_awaited_once_with()
 
 
 def test_csv_cli_parse_error_exits_one_without_rip(tmp_path):

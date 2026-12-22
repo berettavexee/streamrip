@@ -1,11 +1,11 @@
 import asyncio
 import os
+import tomllib
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import deezer
 import pytest
 import requests
-import tomllib
 from deezer.errors import DataException, GWAPIError
 from util import arun
 

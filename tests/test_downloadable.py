@@ -563,8 +563,8 @@ def test_download_sessions_have_no_total_timeout():
     assert SESSION_TIMEOUT.sock_read
 
 
-async def _read(timeout, url):
-    async with aiohttp.ClientSession(timeout=timeout) as session:
+async def _read(client_timeout, url):
+    async with aiohttp.ClientSession(timeout=client_timeout) as session:
         async with session.get(url) as resp:
             return len(await resp.read())
 

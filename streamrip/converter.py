@@ -17,6 +17,13 @@ logger = logging.getLogger("streamrip")
 SAMPLING_RATES = {44100, 48000, 88200, 96000, 176400, 192000}
 
 
+def _remove_file_if_exists(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
 def _check_libfdk_aac() -> bool:
     try:
         result = subprocess.run(
@@ -130,10 +137,11 @@ class Converter:
             # successful run.
             if process.returncode is None:
                 process.kill()
-            if os.path.exists(self.tempfile):  # ruff: ignore[blocking-path-method-in-async-function]
-                os.remove(self.tempfile)
+            await asyncio.to_thread(_remove_file_if_exists, self.tempfile)
             raise
-        if process.returncode == 0 and os.path.isfile(self.tempfile):  # ruff: ignore[blocking-path-method-in-async-function]
+        if process.returncode == 0 and await asyncio.to_thread(
+            os.path.isfile, self.tempfile
+        ):
             if self.remove_source:
                 os.remove(self.filename)
                 logger.debug("Source removed: %s", self.filename)
@@ -145,8 +153,7 @@ class Converter:
                 await asyncio.to_thread(self._embed_cover_art, *cover_data)
         else:
             # ffmpeg can leave a partial output behind when it fails.
-            if os.path.exists(self.tempfile):  # ruff: ignore[blocking-path-method-in-async-function]
-                os.remove(self.tempfile)
+            await asyncio.to_thread(_remove_file_if_exists, self.tempfile)
             raise ConversionError(f"FFmpeg output:\n{out, err}")
 
     def _read_source_cover(self) -> tuple[bytes, str] | None:
