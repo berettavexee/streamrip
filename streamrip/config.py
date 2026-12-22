@@ -133,13 +133,13 @@ class ArtworkConfig:
     # "original" images can be up to 30MB, and may fail embedding.
     # Using "large" is recommended.
     embed_size: str
-    # Both of these options limit the size of the embedded artwork. If their values
-    # are larger than the actual dimensions of the image, they will be ignored.
-    # If either value is -1, the image is left untouched.
+    # Maximum width/height of embedded artwork in pixels. The template defaults
+    # to 600; larger images keep their proportions and -1 leaves them untouched.
     embed_max_width: int
     # Save the cover image at the highest quality as a seperate jpg file
     save_artwork: bool
-    # If artwork is saved, downscale it to these dimensions, or ignore if -1
+    # Maximum width/height of saved artwork. The template defaults to 600; -1
+    # leaves the original dimensions untouched.
     saved_max_width: int
 
 

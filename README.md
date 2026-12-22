@@ -41,7 +41,7 @@ to MP3. Method and caveats in [benchmark.MD](benchmark.MD).
 
 ## Installation
 
-First, ensure [Python](https://www.python.org/downloads/) (version 3.10 or greater) and [pip](https://pip.pypa.io/en/stable/installing/) are installed. Then install `ffmpeg`. You may choose not to install this, but some functionality will be limited.
+First, ensure [Python](https://www.python.org/downloads/) (version 3.12 or greater) and [pip](https://pip.pypa.io/en/stable/installing/) are installed. Then install `ffmpeg`. You may choose not to install this, but some functionality will be limited.
 
 Install this fork directly from the `dev` branch:
 
@@ -180,6 +180,11 @@ For more customization, see the config file
 ```
 rip config open
 ```
+
+Artwork is resized to a maximum of **600 px** by default while preserving its
+proportions. In `[artwork]`, `embed_max_width` controls the image embedded in
+audio files and `saved_max_width` controls the separate `cover.jpg`. Change
+these values as needed, or set them to `-1` to preserve the original dimensions.
 
 If you're confused about anything, see the help pages. The main help pages can be accessed by typing `rip` by itself in the command line. The help pages for each command can be accessed with the `--help` flag. For example, to see the help page for the `url` command, type
 

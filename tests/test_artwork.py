@@ -1,6 +1,8 @@
 """Tests for streamrip/media/artwork.py."""
 
+import asyncio
 import os
+import shutil
 import tempfile
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,6 +11,7 @@ import requests
 from PIL import Image
 
 import streamrip.media.artwork as artwork_module
+from streamrip.config import Config
 from streamrip.media.artwork import (
     download_artwork,
     download_embed_cover,
@@ -136,6 +139,42 @@ def test_downscale_image_portrait(tmp_path):
     w, h = Image.open(p).size
     assert w == 100
     assert h == 200
+
+
+@pytest.mark.parametrize(
+    ("source_size", "expected_size"),
+    [
+        ((1200, 600), (600, 300)),
+        ((1200, 1200), (600, 600)),
+        ((600, 1200), (300, 600)),
+    ],
+)
+async def test_default_config_limits_saved_and_embedded_artwork_to_600(
+    tmp_path, source_size, expected_size
+):
+    source = tmp_path / "source.jpg"
+    _make_jpeg(str(source), *source_size)
+    album = tmp_path / "album"
+
+    async def write_image(path, _callback):
+        await asyncio.to_thread(shutil.copyfile, source, path)
+
+    with patch("streamrip.media.artwork.BasicDownloadable") as mock_cls:
+        instance = MagicMock()
+        instance.download = AsyncMock(side_effect=write_image)
+        mock_cls.return_value = instance
+        embed_path, saved_path = await download_artwork(
+            MagicMock(),
+            str(album),
+            _covers(),
+            Config.defaults().session.artwork,
+            False,
+        )
+
+    assert Image.open(saved_path).size == expected_size
+    assert Image.open(embed_path).size == expected_size
+    assert max(Image.open(saved_path).size) <= 600
+    assert max(Image.open(embed_path).size) <= 600
 
 
 # ---------------------------------------------------------------------------

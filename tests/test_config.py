@@ -206,9 +206,9 @@ def test_sample_config_data_fields(sample_config_data):
         artwork=ArtworkConfig(
             embed=True,
             embed_size="large",
-            embed_max_width=-1,
+            embed_max_width=600,
             save_artwork=True,
-            saved_max_width=-1,
+            saved_max_width=600,
         ),
         metadata=MetadataConfig(
             set_playlist_to_album=True,
@@ -292,6 +292,12 @@ if __name__ == "__main__":
 def test_default_lossy_bitrate_keeps_codec_defaults():
     """A fresh config converts at each codec's own default, not one shared rate."""
     assert Config.defaults().session.conversion.lossy_bitrate == 0
+
+
+def test_default_artwork_max_width_is_600():
+    artwork = Config.defaults().session.artwork
+    assert artwork.embed_max_width == 600
+    assert artwork.saved_max_width == 600
 
 
 def test_per_invocation_cli_switches_are_not_serialized():

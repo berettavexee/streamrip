@@ -14,6 +14,8 @@ The main evolutions focus on Deezer and the following areas:
 - `rip csv` imports title/artist CSV track lists through the existing Last.fm matching, source fallback, similarity threshold and global dry-run workflow.
 - `rip verify` recursively checks audio read-only, including full ffmpeg FLAC decoding and STREAMINFO MD5 comparison, tag/cover summaries, bounded workers and optional versioned JSON reports.
 - Qobuz albums write `.streamrip-qobuz.json`; `qobuz.download_booklets = true` now activates booklet PDF downloads. `rip qobuz-backfill` plans and backfills existing album folders with dry-run, `%PDF-` validation, collision protection and no audio modifications.
+- Embedded and saved artwork now defaults to a 600 px maximum width/height, configurable through `embed_max_width` and `saved_max_width` in `[artwork]`; `-1` preserves the original dimensions.
+- The project now requires Python 3.12 or newer and Pillow 13.0.0 or newer, addressing the Pillow 12.3.0 security advisories.
 
 ## Deezer
 
