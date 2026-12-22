@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from .. import converter
 from ..client import Client, Downloadable
+from ..client.downloadable import discard_partial_file
 from ..config import Config
 from ..db import Database
 from ..exceptions import NonStreamableError
@@ -56,6 +57,12 @@ class Track(Media):
         download_path: Final on-disk path; set during :meth:`preprocess`.
         is_single: ``True`` when the track is downloaded standalone (not as
             part of an album), which affects the progress-bar title.
+        client: API client, set by the pending class that resolved the track.
+            Used by :meth:`download` to refresh the signed URL and fall back
+            to lower qualities when the CDN serves a broken file. ``None``
+            disables the quality fallback.
+        quality: Quality tier the downloadable was resolved at. Used together
+            with :attr:`client` for the quality fallback in :meth:`download`.
         _queue_wait: Seconds spent waiting for a download-semaphore slot; set
             by :meth:`download` and reported in the phase-timing debug log.
         _download_time: Seconds spent actually transferring the file (all
@@ -72,6 +79,10 @@ class Track(Media):
     # change?
     download_path: str = ""
     is_single: bool = False
+    # Set by PendingTrack/PendingSingle so download() can refresh the signed
+    # URL and fall back to lower qualities when the CDN serves a broken file.
+    client: Client | None = None
+    quality: int | None = None
     _queue_wait: float = 0.0
     _download_time: float = 0.0
 
@@ -123,13 +134,23 @@ class Track(Media):
         """Download the audio file to :attr:`download_path`.
 
         Acquires the global download semaphore, then attempts the download up
-        to three times, waiting :data:`RETRY_DELAYS` (2 s, then 4 s) before
-        each retry. Downloads use a stable ``.part`` file and replace the
-        destination atomically only after a successful integrity check. Once
-        every attempt has failed, the track is recorded as failed in the
-        database and the error is raised, so that :meth:`postprocess` never
-        runs on a missing or truncated file. The partial is kept for a later
-        resumable attempt and any existing destination is preserved.
+        to three times at the current quality, waiting :data:`RETRY_DELAYS`
+        (2 s, then 4 s) before each retry. Downloads use a stable ``.part``
+        file and replace the destination atomically only after a successful
+        integrity check.
+
+        When every retry at the current quality fails and the track was
+        resolved with client context (:attr:`client` and :attr:`quality` are
+        set), the download falls back to lower qualities one by one. This
+        handles CDN edges that serve corrupted or truncated files for a
+        specific quality tier: retrying the same URL would hit the same broken
+        object, while a lower tier is served from a different file. Each
+        fallback quality gets a single attempt — the failure mode is persistent
+        rather than transient, so extra retries would only add delay.
+
+        Once every quality has been exhausted, the track is recorded as failed
+        in the database and the error is raised, so that :meth:`postprocess`
+        never runs on a missing or truncated file.
 
         Sets :attr:`_queue_wait` (time blocked on the semaphore) and, on
         success, :attr:`_download_time` (transfer time across all attempts),
@@ -140,13 +161,16 @@ class Track(Media):
                 :meth:`Media.download`).
 
         Raises:
-            NonStreamableError: When every attempt fails.
+            NonStreamableError: When every attempt at every quality fails.
         """
         t0 = time.monotonic()
         async with global_download_semaphore(self.config.session.downloads):
             self._queue_wait = time.monotonic() - t0
             t0 = time.monotonic()
             attempts = len(RETRY_DELAYS) + 1
+            last_err: Exception | None = None
+
+            # Phase 1: retry at the current quality.
             for attempt in range(attempts):
                 suffix = f" (retry {attempt})" if attempt else ""
                 label = f"Track {self.meta.tracknumber}{suffix}"
@@ -157,16 +181,13 @@ class Track(Media):
                     label,
                 ) as callback:
                     try:
-                        # Public Downloadable.download() now writes a stable .part,
-                        # resumes it when possible, validates it, then atomically
-                        # replaces the destination. The final file is never removed
-                        # after a failed attempt.
                         self.downloadable.resume = True
                         self.downloadable.validate_audio = True
                         await self.downloadable.download(self.download_path, callback)
                         self._download_time = time.monotonic() - t0
                         return
                     except Exception as e:
+                        last_err = e
                         if attempt < len(RETRY_DELAYS):
                             delay = RETRY_DELAYS[attempt]
                             logger.error(
@@ -174,27 +195,80 @@ class Track(Media):
                                 f"retrying in {delay:g}s: {e}"
                             )
                         else:
-                            logger.error(
-                                f"Persistent error downloading track '{self.meta.title}', skipping: {e}"
+                            logger.warning(
+                                f"Persistent error at quality {self.quality} for "
+                                f"'{self.meta.title}': {e}"
                             )
-                            self.db.set_failed(
-                                self.downloadable.source, "track", self.meta.info.id
-                            )
-                            # Keep the .part for a later resumable attempt. The
-                            # destination itself is left untouched.
-                            # postprocess() normally clears the header, but the
-                            # raise below skips it — the title would otherwise
-                            # sit in the progress display for the whole run.
-                            if self.is_single:
-                                remove_title(self.meta.title)
-                            raise NonStreamableError(
-                                f"Failed to download '{self.meta.title}' "
-                                f"after {attempts} attempts: {e}"
-                            ) from e
                 # Outside the progress bar: it is not waiting on the network.
                 # The download slot is kept, so the retry does not queue again
-                # behind tracks that started meanwhile.
-                await asyncio.sleep(delay)
+                # behind tracks that started meanwhile. On the last attempt
+                # delay is None — there is nothing to wait for.
+                if delay is not None:
+                    await asyncio.sleep(delay)
+
+            # Phase 2: fall back to lower qualities. The .part file from the
+            # failed higher quality is orphaned (different extension, different
+            # content) and is cleaned up as we switch.
+            fallback_attempted = False
+            if (
+                self.client is not None
+                and self.quality is not None
+                and self.quality > 1
+            ):
+                fallback_attempted = True
+                old_part = f"{self.download_path}.part"
+                for fallback_q in range(self.quality - 1, 0, -1):
+                    logger.warning(
+                        f"Falling back to quality {fallback_q} for track "
+                        f"'{self.meta.title}' after stream error: {last_err}"
+                    )
+                    try:
+                        self.downloadable = await self.client.get_downloadable(
+                            self.meta.info.id, fallback_q
+                        )
+                        self.quality = fallback_q
+                        self._set_download_path()
+                        discard_partial_file(old_part)
+                        old_part = f"{self.download_path}.part"
+
+                        label = f"Track {self.meta.tracknumber} (q{fallback_q})"
+                        with get_progress_callback(
+                            self.config.session.cli.progress_bars,
+                            await self.downloadable.size(),
+                            label,
+                        ) as callback:
+                            self.downloadable.resume = True
+                            self.downloadable.validate_audio = True
+                            await self.downloadable.download(
+                                self.download_path, callback
+                            )
+                            self._download_time = time.monotonic() - t0
+                            return
+                    except Exception as e:
+                        last_err = e
+                        logger.warning(
+                            f"Quality {fallback_q} also failed for "
+                            f"'{self.meta.title}': {e}"
+                        )
+
+            # Every quality exhausted: record the failure and raise.
+            logger.error(
+                f"Persistent error downloading track '{self.meta.title}', "
+                f"skipping: {last_err}"
+            )
+            self.db.set_failed(self.downloadable.source, "track", self.meta.info.id)
+            # postprocess() normally clears the header, but the raise below
+            # skips it — the title would otherwise sit in the progress display
+            # for the whole run.
+            if self.is_single:
+                remove_title(self.meta.title)
+            if fallback_attempted:
+                detail = "after all quality attempts"
+            else:
+                detail = f"after {attempts} attempts"
+            raise NonStreamableError(
+                f"Failed to download '{self.meta.title}' {detail}: {last_err}"
+            ) from last_err
 
     async def postprocess(self):
         """Tag, convert, and record the downloaded track.
@@ -446,6 +520,8 @@ class PendingTrack(Pending):
             folder,
             self.cover_path,
             self.db,
+            client=self.client,
+            quality=quality,
         )
 
 
@@ -546,6 +622,8 @@ class PendingSingle(Pending):
             embedded_cover_path,
             self.db,
             is_single=True,
+            client=self.client,
+            quality=quality,
         )
 
     def _format_folder(self, meta: AlbumMetadata) -> str:

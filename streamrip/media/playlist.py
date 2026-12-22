@@ -127,6 +127,8 @@ class PendingPlaylistTrack(Pending):
             self.folder,
             embedded_cover_path,
             self.db,
+            client=self.client,
+            quality=quality,
         )
 
     async def _resolve_fallback_metadata(

@@ -383,6 +383,156 @@ async def test_rip_does_not_postprocess_when_download_fails():
 
 
 # ---------------------------------------------------------------------------
+# Track.download — quality fallback (PR 1052)
+# ---------------------------------------------------------------------------
+
+
+def _track_with_client(failing_qualities: set[int], initial_quality: int = 4):
+    """Build a Track whose downloadable fails at the given qualities.
+
+    The mock client returns a fresh downloadable per quality, each of which
+    raises ConnectionError when its quality is in ``failing_qualities``.
+    """
+    cfg = _config()
+    cfg.session.downloads.folder = "/dl"
+
+    client = MagicMock()
+    client.source = "qobuz"
+
+    def make_downloadable(quality: int):
+        d = MagicMock()
+        d.source = "qobuz"
+        d.extension = "flac" if quality > 1 else "mp3"
+        d.size = AsyncMock(return_value=1024)
+        d.resume = False
+        d.validate_audio = False
+
+        async def _download(path, callback):
+            if quality in failing_qualities:
+                raise ConnectionError(f"IncompleteRead at q{quality}")
+
+        d.download = AsyncMock(side_effect=_download)
+        return d
+
+    client.get_downloadable = AsyncMock(
+        side_effect=lambda item_id, q: make_downloadable(q)
+    )
+
+    t = Track(
+        meta=_track_meta(),
+        downloadable=make_downloadable(initial_quality),
+        config=cfg,
+        folder="/dl/album",
+        cover_path=None,
+        db=_db(),
+        client=client,
+        quality=initial_quality,
+    )
+    t.download_path = "/dl/album/01 - Song.flac"
+    return t, client
+
+
+async def test_download_falls_back_to_lower_quality_on_stream_error():
+    """When the CDN serves a broken file at the current quality, the download
+    falls back to lower qualities until one succeeds."""
+    t, client = _track_with_client(failing_qualities={4, 3}, initial_quality=4)
+
+    with (
+        patch(
+            "streamrip.media.track.global_download_semaphore", return_value=_async_cm()
+        ),
+        patch("streamrip.media.track.get_progress_callback", return_value=_sync_cm()),
+        patch("streamrip.media.track.asyncio.sleep", new=AsyncMock()),
+        patch("streamrip.media.track.discard_partial_file"),
+    ):
+        await t.download()
+
+    assert t.quality == 2
+    t.db.set_failed.assert_not_called()
+    # Initial quality + 3 retries at q4, then q3, then q2 succeeds.
+    qualities_tried = [c.args[1] for c in client.get_downloadable.call_args_list]
+    assert qualities_tried == [3, 2]
+
+
+async def test_download_marks_failed_when_all_qualities_fail():
+    """When every quality fails, the track is recorded as failed."""
+    t, client = _track_with_client(failing_qualities={4, 3, 2, 1}, initial_quality=4)
+
+    with (
+        patch(
+            "streamrip.media.track.global_download_semaphore", return_value=_async_cm()
+        ),
+        patch("streamrip.media.track.get_progress_callback", return_value=_sync_cm()),
+        patch("streamrip.media.track.asyncio.sleep", new=AsyncMock()),
+        patch("streamrip.media.track.discard_partial_file"),
+        pytest.raises(NonStreamableError, match="after all quality attempts"),
+    ):
+        await t.download()
+
+    t.db.set_failed.assert_called_once_with("qobuz", "track", "track-42")
+    qualities_tried = [c.args[1] for c in client.get_downloadable.call_args_list]
+    assert qualities_tried == [3, 2, 1]
+
+
+async def test_download_no_fallback_without_client():
+    """Without client context, the download fails after the normal retries —
+    same behavior as before the quality fallback was added."""
+    t = _track()
+    t.download_path = "/dl/album/01 - Song.flac"
+    t.downloadable.download = AsyncMock(side_effect=RuntimeError("bad"))
+
+    with (
+        patch(
+            "streamrip.media.track.global_download_semaphore", return_value=_async_cm()
+        ),
+        patch("streamrip.media.track.get_progress_callback", return_value=_sync_cm()),
+        patch("streamrip.media.track.asyncio.sleep", new=AsyncMock()),
+        pytest.raises(NonStreamableError, match="after 3 attempts"),
+    ):
+        await t.download()
+
+    assert t.downloadable.download.await_count == 3
+    t.db.set_failed.assert_called_once()
+
+
+async def test_download_no_fallback_at_lowest_quality():
+    """At quality 1 there is no lower tier to fall back to."""
+    t, client = _track_with_client(failing_qualities={1}, initial_quality=1)
+
+    with (
+        patch(
+            "streamrip.media.track.global_download_semaphore", return_value=_async_cm()
+        ),
+        patch("streamrip.media.track.get_progress_callback", return_value=_sync_cm()),
+        patch("streamrip.media.track.asyncio.sleep", new=AsyncMock()),
+        pytest.raises(NonStreamableError, match="after 3 attempts"),
+    ):
+        await t.download()
+
+    # No get_downloadable call — quality 1 has no fallback.
+    client.get_downloadable.assert_not_called()
+    t.db.set_failed.assert_called_once()
+
+
+async def test_download_fallback_cleans_orphaned_part_file():
+    """Switching quality orphans the previous .part file; it must be removed."""
+    t, _client = _track_with_client(failing_qualities={4}, initial_quality=4)
+
+    with (
+        patch(
+            "streamrip.media.track.global_download_semaphore", return_value=_async_cm()
+        ),
+        patch("streamrip.media.track.get_progress_callback", return_value=_sync_cm()),
+        patch("streamrip.media.track.asyncio.sleep", new=AsyncMock()),
+        patch("streamrip.media.track.discard_partial_file") as mock_discard,
+    ):
+        await t.download()
+
+    assert t.quality == 3
+    mock_discard.assert_called()
+
+
+# ---------------------------------------------------------------------------
 # Track.postprocess
 # ---------------------------------------------------------------------------
 
