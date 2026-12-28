@@ -18,7 +18,7 @@ AUDIO_EXTENSIONS = frozenset(
     {".flac", ".mp3", ".m4a", ".mp4", ".aif", ".aiff", ".ogg", ".opus"}
 )
 REPORT_VERSION = 1
-_PCM_CODECS = {16: "pcm_s16le", 24: "pcm_s24le", 32: "pcm_s32le"}
+_PCM_CODECS = {8: "pcm_s8", 16: "pcm_s16le", 24: "pcm_s24le", 32: "pcm_s32le"}
 _TAG_ALIASES = {
     "title": ("title", "tit2", "\xa9name"),
     "artist": ("artist", "tpe1", "\xa9art"),
@@ -203,21 +203,38 @@ def _inspect_metadata(path: str, relative_path: str) -> tuple[FileVerification, 
 
 
 async def _decode_flac_md5(path: str, bits_per_sample: int, ffmpeg: str) -> str:
+    """Decode a FLAC file completely and hash its samples.
+
+    Args:
+        path: FLAC file to decode.
+        bits_per_sample: Bit depth from STREAMINFO. The hash is comparable with
+            the STREAMINFO one only for the depths in ``_PCM_CODECS``: ffmpeg
+            shifts the samples of any other depth to fill a larger one.
+        ffmpeg: Path to the ffmpeg executable.
+
+    Returns:
+        The MD5 of the decoded samples, in lowercase hexadecimal.
+
+    Raises:
+        ValueError: When ffmpeg cannot decode the file.
+    """
     codec = _PCM_CODECS.get(bits_per_sample)
-    if codec is None:
-        raise ValueError(f"unsupported FLAC bit depth: {bits_per_sample}")
+    # Without a comparable MD5, the CRC of each frame is what detects damage;
+    # ffmpeg ignores it by default.
+    crc_check = () if codec else ("-err_detect", "crccheck+explode")
     process = await asyncio.create_subprocess_exec(
         ffmpeg,
         "-nostdin",
         "-v",
         "error",
         "-xerror",
+        *crc_check,
         "-i",
         path,
         "-map",
         "0:a:0",
         "-c:a",
-        codec,
+        codec or "pcm_s32le",
         "-f",
         "md5",
         "-",
@@ -275,6 +292,11 @@ async def verify_file(
         raise VerifyEnvironmentError("ffmpeg is required to verify FLAC files")
     try:
         actual = await _decode_flac_md5(path, info.bits_per_sample, ffmpeg)
+        if info.bits_per_sample not in _PCM_CODECS:
+            item.warnings.append(
+                f"FLAC MD5 not compared: unsupported bit depth {info.bits_per_sample}"
+            )
+            return item
         item.flac["actual_md5"] = actual
         if expected is not None:
             matches = actual == expected

@@ -205,6 +205,7 @@ def test_backfill_cli_dry_run_does_not_execute(tmp_path):
     cfg.__enter__.return_value = cfg
     cfg.__exit__.return_value = False
     cfg.session.downloads.folder = str(tmp_path)
+    cfg.file.downloads.folder = str(tmp_path.parent)
     cfg.session.cli.dry_run = False
     main = MagicMock()
     main.__aenter__ = AsyncMock(return_value=main)
@@ -241,3 +242,22 @@ def test_backfill_cli_dry_run_does_not_execute(tmp_path):
     assert cfg.session.cli.dry_run is True
     build.assert_awaited_once_with(client, str(tmp_path), None, dry_run=True)
     execute.assert_not_awaited()
+
+
+def test_backfill_cli_refuses_the_library_root(tmp_path):
+    """Forgetting --folder must not write into the root of the library."""
+    cfg = MagicMock()
+    cfg.session.downloads.folder = str(tmp_path)
+    cfg.file.downloads.folder = f"{tmp_path}/"
+
+    with (
+        patch("streamrip.rip.cli.Main") as main,
+        patch("streamrip.rip.cli.console", MagicMock()) as console,
+    ):
+        result = CliRunner().invoke(
+            backfill_command, ["0603497941032"], obj={"config": cfg}
+        )
+
+    assert result.exit_code == 1, result.output
+    assert "--folder" in console.print.call_args.args[0]
+    main.assert_not_called()

@@ -33,16 +33,48 @@ def _normalize_header(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value.strip().lower()).strip("_")
 
 
+def _header_rank(normalized: str, canonical: str) -> int:
+    """Rank how clearly a header names a column; the lowest rank wins."""
+    if normalized == canonical:
+        return 0
+    # Next to a proper title column, "Track" holds the track number.
+    return 2 if normalized == "track" else 1
+
+
 def _canonical_headers(row: list[str], path: str) -> dict[str, int]:
+    """Map each known column to its index in the header row.
+
+    When several headers can name the same column, the clearest one is used:
+    the exact name, then an alias, then the ambiguous ``track``.
+
+    Args:
+        row: Cells of the header row.
+        path: CSV path, for the error message.
+
+    Returns:
+        The index of each recognised column, keyed by canonical name.
+
+    Raises:
+        CsvParseError: When two headers name the same column equally clearly.
+    """
     headers: dict[str, int] = {}
+    ranks: dict[str, int] = {}
+    duplicates: set[str] = set()
     for index, value in enumerate(row):
         normalized = _normalize_header(value)
         canonical = _HEADER_ALIASES.get(normalized)
         if canonical is None:
             continue
-        if canonical in headers:
-            raise CsvParseError(f"{path}: duplicate {canonical!r} column")
-        headers[canonical] = index
+        rank = _header_rank(normalized, canonical)
+        best = ranks.get(canonical)
+        if best is None or rank < best:
+            headers[canonical] = index
+            ranks[canonical] = rank
+            duplicates.discard(canonical)
+        elif rank == best:
+            duplicates.add(canonical)
+    if duplicates:
+        raise CsvParseError(f"{path}: duplicate {min(duplicates)!r} column")
     return headers
 
 

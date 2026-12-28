@@ -4,6 +4,9 @@ import os
 import time
 from dataclasses import dataclass
 
+import aiohttp
+import requests
+
 from .. import converter
 from ..client import Client, Downloadable
 from ..client.downloadable import discard_partial_file
@@ -35,10 +38,44 @@ SUFFIX_BYTES = 32
 # there are delays.
 RETRY_DELAYS: tuple[float, ...] = (2, 4)
 
+# Raised when the body ends before the advertised size. Either the connection
+# dropped or the CDN stores a truncated file; see STALL_TOLERANCE.
+_TRUNCATED_BODY_ERRORS = (
+    requests.exceptions.ChunkedEncodingError,
+    aiohttp.ClientPayloadError,
+)
+
+# Two attempts cut within this many bytes of each other are taken to have hit
+# the end of a truncated file, not two connection drops. Not zero: what the
+# HTTP client had buffered when the body ended is lost, up to about 128 KB.
+STALL_TOLERANCE = 2**18
+
 # (source codec, target codec) pairs already warned about in this run: a
 # playlist of MP3s converted to Opus would otherwise repeat the same warning
 # for every track.
 _lossy_to_lossy_warned: set[tuple[str, str]] = set()
+
+
+def _is_bad_file_error(error: Exception) -> bool:
+    """Tell whether a download failed because of the file the server holds.
+
+    Args:
+        error: What the download attempt raised.
+
+    Returns:
+        ``True`` when the server answered with something that is not the audio
+        (a wrong size, a failed integrity check, an error message, no file).
+        ``False`` for network, server and disk errors, which say nothing about
+        the file and may be gone on the next run.
+    """
+    if isinstance(error, NonStreamableError):
+        return True
+    status = None
+    if isinstance(error, requests.HTTPError) and error.response is not None:
+        status = error.response.status_code
+    elif isinstance(error, aiohttp.ClientResponseError):
+        status = error.status
+    return status in (404, 410)
 
 
 @dataclass(slots=True)
@@ -165,7 +202,9 @@ class Track(Media):
         set), the download falls back to lower qualities one by one. This
         handles CDN edges that serve corrupted or truncated files for a
         specific quality tier: retrying the same URL would hit the same broken
-        object, while a lower tier is served from a different file. Each
+        object, while a lower tier is served from a different file. It does not
+        happen after a network or disk error: the track is recorded as failed
+        instead, so ``rip repair`` can fetch it at full quality later. Each
         fallback quality gets a single attempt — the failure mode is persistent
         rather than transient, so extra retries would only add delay.
 
@@ -190,25 +229,43 @@ class Track(Media):
             t0 = time.monotonic()
             attempts = len(RETRY_DELAYS) + 1
             last_err: Exception | None = None
+            # Bytes reached by the previous and the current attempt. A resumed
+            # download reports its offset first, so this is a file position.
+            previous_position: int | None = None
+            position = 0
+            served_bad_file = False
 
             # Phase 1: retry at the current quality.
             for attempt in range(attempts):
                 suffix = f" (retry {attempt})" if attempt else ""
                 label = f"Track {self.meta.tracknumber}{suffix}"
                 delay = None
+                previous_position = position if attempt else None
+                position = 0
                 with get_progress_callback(
                     self.config.session.cli.progress_bars,
                     await self._expected_size(),
                     label,
                 ) as callback:
+
+                    def _count(n: int, _advance=callback) -> None:
+                        nonlocal position
+                        position += n
+                        _advance(n)
+
                     try:
                         self.downloadable.resume = True
                         self.downloadable.validate_audio = True
-                        await self.downloadable.download(self.download_path, callback)
+                        await self.downloadable.download(self.download_path, _count)
                         self._download_time = time.monotonic() - t0
                         return
                     except Exception as e:
                         last_err = e
+                        served_bad_file = _is_bad_file_error(e) or (
+                            isinstance(e, _TRUNCATED_BODY_ERRORS)
+                            and previous_position is not None
+                            and abs(position - previous_position) < STALL_TOLERANCE
+                        )
                         if attempt < len(RETRY_DELAYS):
                             delay = RETRY_DELAYS[attempt]
                             logger.error(
@@ -227,12 +284,16 @@ class Track(Media):
                 if delay is not None:
                     await asyncio.sleep(delay)
 
-            # Phase 2: fall back to lower qualities. The .part file from the
+            # Phase 2: fall back to lower qualities, only when the file served at
+            # this one is bad. After a network or disk error the lower quality
+            # could succeed merely because the problem had passed, and would
+            # then be recorded as downloaded for good. The .part file from the
             # failed higher quality is orphaned (different extension, different
             # content) and is cleaned up as we switch.
             fallback_attempted = False
             if (
-                self.client is not None
+                served_bad_file
+                and self.client is not None
                 and self.quality is not None
                 and self.quality > 1
             ):
@@ -271,8 +332,15 @@ class Track(Media):
                             f"Quality {fallback_q} also failed for "
                             f"'{self.meta.title}': {e}"
                         )
+                        # A single attempt cannot show that a cut is persistent,
+                        # but the higher quality already did.
+                        if not (
+                            _is_bad_file_error(e)
+                            or isinstance(e, _TRUNCATED_BODY_ERRORS)
+                        ):
+                            break
 
-            # Every quality exhausted: record the failure and raise.
+            # Nothing usable was downloaded: record the failure and raise.
             logger.error(
                 f"Persistent error downloading track '{self.meta.title}', "
                 f"skipping: {last_err}"

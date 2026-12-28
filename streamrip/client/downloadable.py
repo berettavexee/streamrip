@@ -159,6 +159,17 @@ def _partial_response_total(headers, offset: int) -> int | None:
     return total
 
 
+def _is_content_encoded(headers) -> bool:
+    """Tell whether the body is compressed in transit.
+
+    Content-Length and Content-Range then count compressed bytes, while the
+    HTTP client hands over decompressed ones: they say nothing about the size
+    of the file being written, and no offset in it can be resumed.
+    """
+    encoding = (headers.get("Content-Encoding") or "").strip().lower()
+    return encoding not in ("", "identity")
+
+
 def _validate_downloaded_size(path: str, total: int | None) -> None:
     """Ensure EOF produced exactly the advertised resource size."""
     if total is None:
@@ -213,7 +224,8 @@ async def fast_async_download(path, url, headers, callback, resume: bool = False
         offset = _resume_offset(path, resume, url=url)
         metadata = _read_resume_metadata(path, url) if offset else None
         for _attempt in range(2):
-            request_headers = dict(headers)
+            # Audio does not compress, and sizes are only comparable without it.
+            request_headers = {**headers, "Accept-Encoding": "identity"}
             if offset:
                 request_headers["Range"] = f"bytes={offset}-"
                 validator = (metadata or {}).get("etag") or (metadata or {}).get(
@@ -240,7 +252,8 @@ async def fast_async_download(path, url, headers, callback, resume: bool = False
 
                 total: int | None = None
                 if resp.status_code == 206:
-                    total = _partial_response_total(resp.headers, offset)
+                    if not _is_content_encoded(resp.headers):
+                        total = _partial_response_total(resp.headers, offset)
                     if total is None:
                         if offset:
                             offset = 0
@@ -261,7 +274,7 @@ async def fast_async_download(path, url, headers, callback, resume: bool = False
                     offset = 0
                     metadata = None
 
-                if resp.status_code != 206:
+                if resp.status_code != 206 and not _is_content_encoded(resp.headers):
                     content_length = resp.headers.get("Content-Length")
                     try:
                         total = (
@@ -468,15 +481,16 @@ class DeezerDownloadable(Downloadable):
             )
         )
         metadata = _read_resume_metadata(path, self.url) if offset else None
-        request_kwargs: dict[str, Any] = {"allow_redirects": True}
+        # Audio does not compress, and sizes are only comparable without it.
+        headers = {"Accept-Encoding": "identity"}
+        request_kwargs: dict[str, Any] = {"allow_redirects": True, "headers": headers}
         if offset:
-            headers = {"Range": f"bytes={offset}-"}
+            headers["Range"] = f"bytes={offset}-"
             validator = (metadata or {}).get("etag") or (metadata or {}).get(
                 "last_modified"
             )
             if validator and not validator.startswith("W/"):
                 headers["If-Range"] = validator
-            request_kwargs["headers"] = headers
 
         async with self.session.get(self.url, **request_kwargs) as resp:
             if offset and resp.status == 416:
@@ -491,7 +505,8 @@ class DeezerDownloadable(Downloadable):
 
             total: int | None = None
             if resp.status == 206:
-                total = _partial_response_total(resp.headers, offset)
+                if not _is_content_encoded(resp.headers):
+                    total = _partial_response_total(resp.headers, offset)
                 if total is None:
                     if offset:
                         return await self._download(
@@ -511,7 +526,7 @@ class DeezerDownloadable(Downloadable):
                 offset = 0
                 metadata = None
 
-            if resp.status != 206:
+            if resp.status != 206 and not _is_content_encoded(resp.headers):
                 content_length = resp.headers.get("Content-Length")
                 try:
                     total = int(content_length) if content_length is not None else None

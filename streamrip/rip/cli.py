@@ -422,22 +422,22 @@ async def verify(ctx, path, json_path, workers):
     try:
         report = await verify_directory(path, workers=workers)
     except VerifyEnvironmentError as exc:
-        console.print(str(exc), style="red")
+        console.print(str(exc), style="red", markup=False)
         ctx.exit(2)
 
     for item in report.files:
         for message in item.errors:
-            console.print(f"{item.path}: {message}", style="red")
+            console.print(f"{item.path}: {message}", style="red", markup=False)
         for message in item.warnings:
-            console.print(f"{item.path}: {message}", style="yellow")
+            console.print(f"{item.path}: {message}", style="yellow", markup=False)
 
     if json_path:
         try:
             await asyncio.to_thread(write_json_report, report, json_path)
         except VerifyEnvironmentError as exc:
-            console.print(str(exc), style="red")
+            console.print(str(exc), style="red", markup=False)
             ctx.exit(2)
-        console.print(f"JSON report written to {json_path}", style="cyan")
+        console.print(f"JSON report written to {json_path}", style="cyan", markup=False)
 
     summary = report.summary()
     console.print(
@@ -470,6 +470,22 @@ async def qobuz_backfill(ctx, album, dry_run):
     config = ctx.obj["config"]
     if config is None:
         ctx.exit(1)
+    # Without --folder this is the root of the library, where one album's
+    # booklets and sidecar do not belong.
+    folder, library = await asyncio.to_thread(
+        lambda: [
+            os.path.realpath(os.path.expanduser(c.downloads.folder))
+            for c in (config.session, config.file)
+        ]
+    )
+    if folder == library:
+        console.print(
+            f"{folder} is the root of the download folder, not an album. Select "
+            'the album folder: rip --folder "/path/to/album" qobuz-backfill',
+            style="red",
+            markup=False,
+        )
+        ctx.exit(1)
     if dry_run:
         config.session.cli.dry_run = True
     with config as cfg:
@@ -483,21 +499,23 @@ async def qobuz_backfill(ctx, album, dry_run):
                     dry_run=cfg.session.cli.dry_run,
                 )
             except BackfillError as exc:
-                console.print(str(exc), style="red")
+                console.print(str(exc), style="red", markup=False)
                 ctx.exit(1)
             for line in plan.lines():
-                console.print(line)
+                console.print(line, markup=False)
             if plan.dry_run:
                 return
             try:
                 result = await execute_plan(client, plan)
             except BackfillError as exc:
-                console.print(str(exc), style="red")
+                console.print(str(exc), style="red", markup=False)
                 ctx.exit(1)
             for error in result.errors:
-                console.print(error, style="red")
+                console.print(error, style="red", markup=False)
             if result.sidecar_written:
-                console.print(f"Sidecar written: {plan.sidecar_path}", style="cyan")
+                console.print(
+                    f"Sidecar written: {plan.sidecar_path}", style="cyan", markup=False
+                )
             console.print(
                 f"Backfill complete: {len(result.downloaded)} booklet(s) downloaded, "
                 f"{len(result.skipped)} item(s) skipped, "

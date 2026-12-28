@@ -147,7 +147,8 @@ rip verify /path/to/music --workers 4 --json verification.json
 
 Verification recursively scans supported audio files without changing them. FLAC
 files are fully decoded with ffmpeg and their decoded MD5 is compared with the
-STREAMINFO signature. Missing tags or covers are warnings; unreadable files,
+STREAMINFO signature (except at unusual bit depths such as 20, where frame CRCs
+are checked instead). Missing tags or covers are warnings; unreadable files,
 decode failures and MD5 mismatches are errors. Exit status is `0` when no file
 failed, `1` when at least one file failed, and `2` for invalid usage or a missing
 requirement such as ffmpeg. The optional JSON report has a versioned schema.
@@ -164,7 +165,8 @@ rip --folder "/path/to/album" qobuz-backfill --dry-run
 rip --folder "/path/to/album" qobuz-backfill "https://www.qobuz.com/us-en/album/.../0603497941032"
 ```
 
-The album argument can be omitted when the folder already contains a valid
+The command refuses to run on the root of the download folder, which is what it
+would target without `--folder`. The album argument can be omitted when the folder already contains a valid
 sidecar. Backfill never infers album identity from the folder name and never
 renames, retags, converts or deletes audio. Existing PDFs are not overwritten,
 and downloaded data must start with `%PDF-` before it is atomically published.

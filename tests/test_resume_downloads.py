@@ -1,7 +1,9 @@
 """Regression tests for resumable, atomically published downloads."""
 
 import asyncio
+import gzip
 import http.server
+import random
 import threading
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -472,3 +474,54 @@ async def test_soundcloud_original_resume_separates_source_and_conversion(
     assert await asyncio.to_thread(part.read_bytes) == b"converted"
     assert not await asyncio.to_thread(source_path.exists)
     assert not await asyncio.to_thread(Path(f"{source_path}.meta").exists)
+
+
+@pytest.fixture
+async def gzip_url():
+    """URL of a server that compresses its body whatever the client accepts."""
+    accepted = []
+
+    async def handler(request):
+        accepted.append(request.headers.get("Accept-Encoding"))
+        return web.Response(
+            body=gzip.compress(GZIP_PAYLOAD), headers={"Content-Encoding": "gzip"}
+        )
+
+    app = web.Application()
+    app.router.add_get("/audio", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    yield f"http://127.0.0.1:{port}/audio", accepted
+    await runner.cleanup()
+
+
+# Random, so that it stays above the size under which Deezer expects an error
+GZIP_PAYLOAD = random.Random(0).randbytes(30_000) + bytes(30_000)
+
+
+async def test_requests_accepts_a_compressed_body(tmp_path, gzip_url):
+    url, accepted = gzip_url
+    part = tmp_path / "track.flac.part"
+
+    await fast_async_download(str(part), url, {}, lambda _n: None, resume=True)
+
+    assert part.read_bytes() == GZIP_PAYLOAD
+    assert [p.name for p in tmp_path.iterdir()] == [part.name]
+    assert accepted == ["identity"]
+
+
+async def test_deezer_accepts_a_compressed_body(tmp_path, gzip_url):
+    url, accepted = gzip_url
+    path = tmp_path / "track.flac"
+    async with aiohttp.ClientSession() as session:
+        downloadable = DeezerDownloadable(
+            session, {"url": url, "quality": 2, "id": "1", "quality_to_size": [0] * 3}
+        )
+        downloadable.resume = True
+        await downloadable.download(str(path), lambda _n: None)
+
+    assert path.read_bytes() == GZIP_PAYLOAD
+    assert accepted == ["identity"]

@@ -69,9 +69,24 @@ def test_parse_csv_rejects_bad_duration_with_line(tmp_path):
         parse_csv(str(path))
 
 
+@pytest.mark.parametrize("header", ["Track,Title,Artist", "Track,Track Name,Artist"])
+def test_parse_csv_track_number_next_to_title(tmp_path, header):
+    path = tmp_path / "mix.csv"
+    path.write_text(f"{header}\n1,Song,Band\n", encoding="utf-8")
+
+    assert parse_csv(str(path)) == ("mix", [("Song", "Band", None)])
+
+
+def test_parse_csv_track_alone_is_the_title(tmp_path):
+    path = tmp_path / "mix.csv"
+    path.write_text("Track,Artist\nSong,Band\n", encoding="utf-8")
+
+    assert parse_csv(str(path)) == ("mix", [("Song", "Band", None)])
+
+
 def test_parse_csv_rejects_duplicate_and_missing_headers(tmp_path):
     duplicate = tmp_path / "duplicate.csv"
-    duplicate.write_text("title,track,artist\nA,X,B\n", encoding="utf-8")
+    duplicate.write_text("title,Title,artist\nA,X,B\n", encoding="utf-8")
     with pytest.raises(CsvParseError, match="duplicate 'title' column"):
         parse_csv(str(duplicate))
 

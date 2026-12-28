@@ -1,11 +1,14 @@
 """Tests for streamrip/media/track.py."""
 
 import asyncio
+import contextlib
 import logging
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
+import requests
 
 from streamrip.exceptions import NonStreamableError
 from streamrip.media.media import DownloadStats
@@ -391,7 +394,8 @@ def _track_with_client(failing_qualities: set[int], initial_quality: int = 4):
     """Build a Track whose downloadable fails at the given qualities.
 
     The mock client returns a fresh downloadable per quality, each of which
-    raises ConnectionError when its quality is in ``failing_qualities``.
+    has its body cut at the same point when its quality is in
+    ``failing_qualities``, as with a file truncated on the CDN.
     """
     cfg = _config()
     cfg.session.downloads.folder = "/dl"
@@ -409,7 +413,9 @@ def _track_with_client(failing_qualities: set[int], initial_quality: int = 4):
 
         async def _download(path, callback):
             if quality in failing_qualities:
-                raise ConnectionError(f"IncompleteRead at q{quality}")
+                raise requests.exceptions.ChunkedEncodingError(
+                    f"IncompleteRead at q{quality}"
+                )
 
         d.download = AsyncMock(side_effect=_download)
         return d
@@ -530,6 +536,117 @@ async def test_download_fallback_cleans_orphaned_part_file():
 
     assert t.quality == 3
     mock_discard.assert_called()
+
+
+async def _download_with_errors(errors, positions=(0, 0, 0)):
+    """Run a q4 download whose three attempts fail with *errors*.
+
+    Args:
+        errors: Exception raised by each attempt.
+        positions: Bytes each attempt reaches before failing.
+
+    Returns:
+        The track and its client, after the download has succeeded or failed.
+    """
+    t, client = _track_with_client(failing_qualities=set(), initial_quality=4)
+    attempts = iter(zip(errors, positions, strict=True))
+
+    async def _download(_path, callback):
+        error, position = next(attempts)
+        callback(position)
+        raise error
+
+    t.downloadable.download = AsyncMock(side_effect=_download)
+    with (
+        patch(
+            "streamrip.media.track.global_download_semaphore", return_value=_async_cm()
+        ),
+        patch(
+            "streamrip.media.track.get_progress_callback",
+            return_value=contextlib.nullcontext(lambda _n: None),
+        ),
+        patch("streamrip.media.track.asyncio.sleep", new=AsyncMock()),
+        patch("streamrip.media.track.discard_partial_file"),
+        contextlib.suppress(NonStreamableError),
+    ):
+        await t.download()
+    return t, client
+
+
+def _cut():
+    return requests.exceptions.ChunkedEncodingError("IncompleteRead")
+
+
+def _http_error(status):
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(str(status), response=response)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.ConnectionError("unreachable"),
+        requests.Timeout("slow"),
+        aiohttp.ClientConnectionError("reset"),
+        TimeoutError(),
+        OSError(28, "No space left on device"),
+        _http_error(503),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+async def test_download_does_not_downgrade_after_a_transient_error(error):
+    """An outage must leave a failed track to repair, not a lower quality."""
+    t, client = await _download_with_errors([error] * 3)
+
+    client.get_downloadable.assert_not_called()
+    assert t.quality == 4
+    t.db.set_failed.assert_called_once_with("qobuz", "track", "track-42")
+
+
+async def test_download_does_not_downgrade_while_attempts_progress():
+    """Bodies cut further each time are dropped connections, not a bad file."""
+    t, client = await _download_with_errors([_cut()] * 3, (10**6, 5 * 10**6, 10**7))
+
+    client.get_downloadable.assert_not_called()
+    t.db.set_failed.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        NonStreamableError("failed its integrity check"),
+        _http_error(404),
+        _cut(),
+        aiohttp.ClientPayloadError("not completed"),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+async def test_download_downgrades_when_the_served_file_is_bad(error):
+    t, client = await _download_with_errors([error] * 3, (10**6, 10**6, 10**6 + 1000))
+
+    assert client.get_downloadable.await_count == 1
+    assert t.quality == 3
+    t.db.set_failed.assert_not_called()
+
+
+async def test_download_stops_downgrading_when_the_network_fails():
+    t, client = _track_with_client(failing_qualities={4}, initial_quality=4)
+    client.get_downloadable = AsyncMock(
+        side_effect=aiohttp.ClientConnectionError("unreachable")
+    )
+    with (
+        patch(
+            "streamrip.media.track.global_download_semaphore", return_value=_async_cm()
+        ),
+        patch("streamrip.media.track.get_progress_callback", return_value=_sync_cm()),
+        patch("streamrip.media.track.asyncio.sleep", new=AsyncMock()),
+        pytest.raises(NonStreamableError),
+    ):
+        await t.download()
+
+    assert client.get_downloadable.await_count == 1
+    t.db.set_failed.assert_called_once()
 
 
 # ---------------------------------------------------------------------------

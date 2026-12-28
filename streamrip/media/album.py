@@ -1,6 +1,8 @@
 import asyncio
+import functools
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from .. import converter, progress
@@ -11,7 +13,7 @@ from ..exceptions import NonStreamableError
 from ..filepath_utils import clean_filepath
 from ..metadata import AlbumMetadata
 from ..metadata.util import get_album_track_ids
-from ..qobuz_backfill import BackfillError, download_album_extras
+from ..qobuz_backfill import download_album_extras
 from .artwork import download_artwork
 from .media import DownloadStats, Media, Pending
 from .track import PendingTrack
@@ -31,6 +33,9 @@ class Album(Media):
         config: Session-wide configuration.
         folder: Root directory where track files will be written.
         db: Session database (passed through to each track).
+        download_extras: Fetches files that accompany the audio (Qobuz
+            booklets). Run by :meth:`download` rather than while resolving, so
+            that an album rejected by the discography filters gets none.
     """
 
     meta: AlbumMetadata
@@ -39,6 +44,7 @@ class Album(Media):
     # folder where the tracks will be downloaded
     folder: str
     db: Database
+    download_extras: Callable[[], Awaitable[None]] | None = None
 
     async def preprocess(self):
         """Register the album title in the progress-bar header."""
@@ -55,6 +61,9 @@ class Album(Media):
             stats: Optional accumulator updated with per-track success /
                 failure counts and total bytes downloaded.
         """
+        if self.download_extras is not None:
+            await self.download_extras()
+
         if self.config.session.cli.progress_bars:
             progress.add_overall(len(self.tracks))
 
@@ -148,31 +157,47 @@ class PendingAlbum(Pending):
             )
             for id in tracklist
         ]
-        if self.client.source == "qobuz":
-            # Booklets and the identity sidecar are extras: a PDF failure must
-            # never prevent the album's audio from being resolved and downloaded.
-            try:
-                extras = await download_album_extras(
-                    self.client,
-                    album_folder,
-                    resp,
-                    meta,
-                    download_booklets=self.config.session.qobuz.download_booklets,
-                    dry_run=self.config.session.cli.dry_run,
-                )
-                for warning in extras.warnings:
-                    logger.warning("Qobuz album extras: %s", warning)
-                for error in extras.errors:
-                    logger.error("Qobuz booklet: %s", error)
-                for path in extras.downloaded:
-                    logger.info("Downloaded Qobuz booklet %s", path)
-            except BackfillError as exc:
-                logger.warning("Qobuz album extras skipped: %s", exc)
-
         logger.debug(
             "Resolved %d pending tracks for album '%s'", len(pending_tracks), meta.album
         )
-        return Album(meta, pending_tracks, self.config, album_folder, self.db)
+        album = Album(meta, pending_tracks, self.config, album_folder, self.db)
+        if self.client.source == "qobuz":
+            album.download_extras = functools.partial(
+                self._download_extras, album_folder, resp, meta
+            )
+        return album
+
+    async def _download_extras(
+        self, album_folder: str, resp: dict, meta: AlbumMetadata
+    ) -> None:
+        """Download the Qobuz booklets and write the identity sidecar.
+
+        A failure is logged and swallowed: a bad PDF must never prevent the
+        album's audio from being downloaded.
+
+        Args:
+            album_folder: Existing folder of the album.
+            resp: Raw album response from the Qobuz API.
+            meta: Metadata built from *resp*.
+        """
+        try:
+            extras = await download_album_extras(
+                self.client,
+                album_folder,
+                resp,
+                meta,
+                download_booklets=self.config.session.qobuz.download_booklets,
+                dry_run=self.config.session.cli.dry_run,
+            )
+        except Exception as exc:
+            logger.warning("Qobuz album extras skipped: %s", exc)
+            return
+        for warning in extras.warnings:
+            logger.warning("Qobuz album extras: %s", warning)
+        for error in extras.errors:
+            logger.error("Qobuz booklet: %s", error)
+        for path in extras.downloaded:
+            logger.info("Downloaded Qobuz booklet %s", path)
 
     def _album_folder(self, parent: str, meta: AlbumMetadata) -> str:
         config = self.config.session

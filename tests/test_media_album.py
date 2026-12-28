@@ -194,13 +194,19 @@ async def test_pending_album_qobuz_extras_respect_config_and_dry_run():
         patch("streamrip.media.album.download_album_extras", new=extras),
     ):
         result = await pa.resolve()
+        assert isinstance(result, Album)
+        # Not while resolving: the discography filters have yet to run.
+        extras.assert_not_awaited()
+        result.tracks = []
+        await result.download()
 
-    assert isinstance(result, Album)
+    extras.assert_awaited_once()
     assert extras.await_args.kwargs["download_booklets"] is False
     assert extras.await_args.kwargs["dry_run"] is True
 
 
-async def test_pending_album_qobuz_extra_failure_does_not_block_audio():
+@pytest.mark.parametrize("error", [BackfillError("bad PDF"), OSError("network")])
+async def test_pending_album_qobuz_extra_failure_does_not_block_audio(error):
     pa = _pending_album(source="qobuz")
     pa.config.session.qobuz.download_booklets = True
     pa.config.session.cli.dry_run = False
@@ -221,13 +227,15 @@ async def test_pending_album_qobuz_extra_failure_does_not_block_audio():
         patch("streamrip.media.album.clean_filepath", side_effect=lambda p, _: p),
         patch(
             "streamrip.media.album.download_album_extras",
-            new=AsyncMock(side_effect=BackfillError("bad PDF")),
+            new=AsyncMock(side_effect=error),
         ),
     ):
+        pending_track.return_value.resolve = AsyncMock(return_value=None)
         result = await pa.resolve()
+        assert isinstance(result, Album)
+        await result.download()
 
-    assert isinstance(result, Album)
-    pending_track.assert_called_once()
+    pending_track.return_value.resolve.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------

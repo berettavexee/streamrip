@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import io
 import json
 import logging
 import shutil
@@ -12,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from click.testing import CliRunner
 from mutagen.flac import FLAC, Picture
+from rich.console import Console
 
 from streamrip.rip.cli import verify as verify_command
 from streamrip.rip.verify import (
@@ -243,3 +245,46 @@ def test_verify_cli_exit_codes_and_json(tmp_path):
 
     with patch("streamrip.rip.verify.shutil.which", return_value=None):
         assert _invoke_cli(valid).exit_code == 2
+
+
+def test_verify_cli_prints_brackets_literally(tmp_path):
+    """File names are not Rich markup: "[remix]" must survive, "[/b]" not crash."""
+    (tmp_path / "Bad [remix].flac").write_bytes(b"not audio")
+    odd = tmp_path / "Odd ["
+    odd.mkdir()
+    (odd / "b].flac").write_bytes(b"not audio")
+    output = io.StringIO()
+
+    with patch("streamrip.rip.cli.console", Console(file=output, width=500)):
+        result = CliRunner().invoke(
+            verify_command, [str(tmp_path)], obj={"config": MagicMock()}
+        )
+
+    assert result.exit_code == 1, result.exception
+    assert "Bad [remix].flac: " in output.getvalue()
+    assert "Odd [/b].flac: " in output.getvalue()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
+@pytest.mark.parametrize("bits", [8, 12, 20])
+async def test_verify_accepts_uncommon_bit_depths(tmp_path, bits):
+    shutil.copyfile(f"tests/tone_{bits}bit.flac", tmp_path / "tone.flac")
+
+    item = (await verify_directory(str(tmp_path))).files[0]
+
+    assert item.ok, item.errors
+    assert item.flac["bits_per_sample"] == bits
+    compared = bits == 8
+    assert item.flac["md5_match"] is (True if compared else None)
+    assert any("MD5 not compared" in w for w in item.warnings) is not compared
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
+async def test_verify_detects_damage_without_a_comparable_md5(tmp_path):
+    data = bytearray(_read("tests/tone_20bit.flac"))
+    data[-200] ^= 0xFF
+    _write(tmp_path / "tone.flac", data)
+
+    item = (await verify_directory(str(tmp_path))).files[0]
+
+    assert not item.ok
