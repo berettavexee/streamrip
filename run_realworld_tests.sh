@@ -274,12 +274,20 @@ _make_temp_config() {
     chmod 600 "$_dst"
     _TMP_SECRET_FILES+=("$_dst")
     cp "$_src" "$_dst" || return 1
-    sed -i -E \
-        -e "s#^downloads_path = .*#downloads_path = \"$_dbs/downloads.db\"#" \
-        -e "s#^failed_downloads_path = .*#failed_downloads_path = \"$_dbs/failed_downloads.db\"#" \
-        "$_dst"
-    grep -qxF "downloads_path = \"$_dbs/downloads.db\"" "$_dst" || return 1
-    grep -qxF "failed_downloads_path = \"$_dbs/failed_downloads.db\"" "$_dst" || return 1
+    # Par un vrai parseur : ni la mise en forme ni des clés homonymes d'une autre
+    # section ne doivent laisser passer les bases réelles.
+    "$PYBIN" - "$_dst" "$_dbs" <<'PY' || return 1
+import sys
+from pathlib import Path
+
+import tomlkit
+
+path, folder = Path(sys.argv[1]), Path(sys.argv[2])
+toml = tomlkit.parse(path.read_text(encoding="utf-8"))
+toml["database"]["downloads_path"] = str(folder / "downloads.db")
+toml["database"]["failed_downloads_path"] = str(folder / "failed_downloads.db")
+path.write_text(tomlkit.dumps(toml), encoding="utf-8")
+PY
     _TMP_CONFIG="$_dst"
 }
 
