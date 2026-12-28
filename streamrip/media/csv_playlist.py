@@ -117,7 +117,8 @@ class PendingCsvPlaylist(Pending):
                     "Track not found on any source: '%s' by '%s'", title, artist
                 )
                 unmatched.append((title, artist))
-                self.db.record_error("CSV", "unmatched", f"{artist} - {title}")
+                # The position tells apart two lines that read the same.
+                self.db.record_error("CSV", "unmatched", f"{pos}. {artist} - {title}")
                 continue
 
             if from_fallback:

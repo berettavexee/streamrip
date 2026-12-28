@@ -4,6 +4,7 @@ import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from streamrip.db import Database, Dummy
 from streamrip.media.csv_playlist import PendingCsvPlaylist
 from streamrip.media.playlist import Playlist
 
@@ -161,7 +162,7 @@ async def test_resolve_reports_the_unmatched_tracks(tmp_path):
     assert report == "Lost Song — Artist B\n"
     # The run is not a full success: the exit code must tell.
     pl.db.record_error.assert_called_once_with(
-        "CSV", "unmatched", "Artist B - Lost Song"
+        "CSV", "unmatched", "2. Artist B - Lost Song"
     )
 
 
@@ -287,7 +288,7 @@ async def test_a_failed_search_only_loses_its_own_track(tmp_path):
         playlist = await pl.resolve()
 
     assert [track.id for track in playlist.tracks] == ["1"]
-    pl.db.record_error.assert_called_once_with("CSV", "unmatched", "Artist - Bad")
+    pl.db.record_error.assert_called_once_with("CSV", "unmatched", "2. Artist - Bad")
 
 
 async def test_the_fallback_is_tried_after_a_failed_search():
@@ -322,3 +323,20 @@ async def test_searches_are_bounded():
 
     assert most == 20
     assert status.failed == 100
+
+
+async def test_every_unmatched_line_counts(tmp_path):
+    """Two lines can give the same "artist - title", or simply be the same."""
+    pl = _pending()
+    pl.config.session.downloads.folder = str(tmp_path)
+    pl.db = Database(Dummy(), Dummy())
+    lines = [
+        ("Live - Title", "Artist", None),
+        ("Title", "Artist - Live", None),
+        ("Title", "Artist - Live", None),
+    ]
+
+    with patch("streamrip.media.csv_playlist.parse_csv", return_value=("PL", lines)):
+        await pl.resolve()
+
+    assert len(pl.db.session_failures) == 3
