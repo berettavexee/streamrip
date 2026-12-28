@@ -447,6 +447,7 @@ class PendingLastfmPlaylist(Pending):
                     "Track not found on any source: '%s' by '%s'", title, artist
                 )
                 unmatched.append((title, artist))
+                self.db.record_error(self._LABEL, "unmatched", f"{artist} - {title}")
                 continue
 
             if from_fallback:
@@ -655,8 +656,9 @@ class PendingLastfmPlaylist(Pending):
         if not key:
             raise _LastfmConfigError(
                 f"A Last.fm API key is required to use {url}\n"
-                "Register a free key at https://www.last.fm/api/account/create "
-                "and set api_key in the [lastfm] section of your config."
+                "Register one at https://www.last.fm/api/account/create and set "
+                "api_key in the [lastfm] section of your config. Last.fm may "
+                "require its owner to have a Pro subscription."
             )
         return key
 
@@ -675,14 +677,18 @@ class PendingLastfmPlaylist(Pending):
             Parsed JSON response as a dict.
 
         Raises:
-            Exception: On non-200 HTTP status or an API-level error response.
+            Exception: On non-200 HTTP status or an API-level error response,
+                with the reason Last.fm gives when there is one.
         """
         async with session.get(_LASTFM_API, params=params) as resp:
-            if resp.status != 200:
+            try:
+                data = await resp.json()
+            except (aiohttp.ContentTypeError, ValueError):  # an HTML error page
+                data = {}
+            if resp.status != 200 and "error" not in data:
                 raise Exception(
                     f"Last.fm API returned HTTP {resp.status} for method={params.get('method')}"
                 )
-            data = await resp.json()
         if "error" in data:
             raise Exception(
                 f"Last.fm API error {data['error']}: {data.get('message', '')}"

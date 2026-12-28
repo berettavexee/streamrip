@@ -225,8 +225,7 @@ class DeezerClient(Client):
         # so they are not put in _gw_tracks; but they do carry the tokens, and
         # without them the batch found nothing to resolve.
         self._listed_tokens: dict[str, str] = {}
-        self._url_batch_tasks: dict[str, asyncio.Task[None]] = {}
-        self._url_batch_lock: asyncio.Lock = asyncio.Lock()
+        self._url_batches: _TaskCache[str, None] = _TaskCache()
 
         # REST API (api.deezer.com) throttles beyond ~10 req/sec.
         self._rest_limiter = aiolimiter.AsyncLimiter(10, 1)
@@ -1168,15 +1167,14 @@ class DeezerClient(Client):
                 self._url_results[served_id, fmt] = result
 
     async def _ensure_url_batch(self, fmt: str) -> None:
-        """Start or await the batch URL-resolution task for *fmt*.
+        """Resolve the URLs of every known track in *fmt*, once per session.
 
-        The first caller for a given format creates the task; all concurrent
-        callers await the same task so ``get_tracks_url`` is called exactly once
-        per format per session.
+        Concurrent callers share one run of the batch, and cancelling one of
+        them does not cancel it for the others.
+
+        Args:
+            fmt: Deezer format name (e.g. ``"FLAC"``).
         """
-        async with self._url_batch_lock:
-            if fmt not in self._url_batch_tasks:
-                self._url_batch_tasks[fmt] = asyncio.create_task(
-                    self._batch_resolve_urls(fmt)
-                )
-        await self._url_batch_tasks[fmt]
+        await self._url_batches.get_or_create(
+            fmt, functools.partial(self._batch_resolve_urls, fmt)
+        )

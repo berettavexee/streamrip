@@ -245,18 +245,35 @@ def test_a_success_clears_the_earlier_failure(tmp_path_str):
 
 
 def test_read_only_tables_are_read_but_never_written(tmp_path_str):
-    real = _database(tmp_path_str)
-    real.set_downloaded("deezer", "1")
-    real.set_failed("deezer", "track", "2")
-    dry = db.Database(db.ReadOnly(real.downloads), db.ReadOnly(real.failed))
+    path = os.path.join(tmp_path_str, "with space#.db")
+    db.Downloads(path).add(("deezer", "1"))
 
-    dry.set_downloaded("deezer", "2")
-    dry.set_failed("deezer", "track", "3")
-    dry.clear_failed("deezer", "track", "2")
+    dry = db.Downloads(path, read_only=True)
+    dry.add(("deezer", "2"))
+    dry.remove(id="1")
 
-    assert dry.downloaded("deezer", "1")
-    assert not real.downloaded("deezer", "2")
-    assert dry.get_failed_downloads() == [("deezer", "track", "2")]
+    assert dry.all() == [("deezer", "2")]
+    assert db.Downloads(path).all() == [("deezer", "1")]
+
+
+def test_read_only_neither_creates_nor_migrates_the_file(tmp_path_str):
+    missing = os.path.join(tmp_path_str, "missing.db")
+    assert db.Downloads(missing, read_only=True).all() == []
+
+    old = _v0(os.path.join(tmp_path_str, "old.db"), V0_DOWNLOADS, [("1",)])
+    assert db.Downloads(old, read_only=True).all() == [("", "1")]
+
+    assert os.listdir(tmp_path_str) == ["old.db"]
+    assert _rows(old, "downloads") == [("1",)]
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_two_tables_cannot_share_a_file(tmp_path_str, read_only):
+    """The second one used to fail later, with "no such table"."""
+    path = os.path.join(tmp_path_str, "same.db")
+    db.Downloads(path)
+    with pytest.raises(ValueError, match="two different files"):
+        db.Failed(path, read_only=read_only)
 
 
 # ── Identity ─────────────────────────────────────────────────────────────────

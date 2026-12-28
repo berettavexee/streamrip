@@ -12,7 +12,7 @@ from click.testing import CliRunner
 
 from streamrip import config as config_module
 from streamrip import converter
-from streamrip.client.deezer import _TaskCache
+from streamrip.client.deezer import DeezerClient, _TaskCache
 from streamrip.config import (
     CURRENT_CONFIG_VERSION,
     Config,
@@ -75,6 +75,23 @@ async def test_a_successful_conversion_replaces_the_source(fake_ffmpeg, source):
 async def test_converting_to_the_same_container_keeps_the_result(fake_ffmpeg, source):
     await converter.FLAC(str(source), remove_source=True).convert()
     assert source.read_bytes() == b"converted"
+
+
+async def test_the_result_is_completed_before_it_replaces_the_source(
+    fake_ffmpeg, source
+):
+    """Tags used to be written once the source was already gone."""
+
+    async def fail(path):
+        assert path.endswith(".mp3")
+        assert source.exists()
+        raise OSError(28, "No space left on device")
+
+    with pytest.raises(OSError, match="No space"):
+        await converter.LAME(str(source), remove_source=True).convert(finalize=fail)
+
+    assert source.read_bytes() == b"original"
+    assert os.listdir(source.parent) == [source.name]
 
 
 async def test_a_title_of_maximum_length_can_be_converted(fake_ffmpeg, tmp_path):
@@ -166,6 +183,42 @@ def test_a_failed_rewrite_in_place_restores_the_config(user_config, monkeypatch)
     assert user_config.read_text() == before
 
 
+def test_a_config_that_cannot_be_restored_is_saved_elsewhere(
+    user_config, tmp_path, monkeypatch, caplog
+):
+    before = user_config.read_text()
+    rescue = tmp_path / "rescue"
+    rescue.mkdir()
+    monkeypatch.setattr(config_module.tempfile, "tempdir", str(rescue))
+
+    def damage(file, _data):
+        file.write(b"x")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(config_module, "_overwrite", damage)
+    with pytest.raises(OSError, match="No space"):
+        config_module._write_config_in_place(str(user_config), "new")
+
+    (copy,) = rescue.iterdir()
+    assert copy.read_text() == before
+    assert str(copy) in caplog.text
+    if os.name == "posix":
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+
+
+def test_a_failed_backup_keeps_the_earlier_one(user_config, monkeypatch):
+    _set_version(user_config, "2.0.6")
+    backup = user_config.with_name("config.toml.v2.0.6.bak")
+    backup.write_text("earlier")
+    disk_full = MagicMock(side_effect=OSError(28, "No space left on device"))
+    monkeypatch.setattr(config_module.os, "fsync", disk_full)
+
+    assert config_module._backup_config(str(user_config), "new", "2.0.6") is None
+
+    assert backup.read_text() == "earlier"
+    assert len(os.listdir(user_config.parent)) == 2
+
+
 # ── Shared requests ──────────────────────────────────────────────────────────
 
 
@@ -207,3 +260,24 @@ async def test_a_failed_request_is_retried():
         await cache.get_or_create("k", fetch)
     assert not cache.has_pending("k")
     assert await cache.get_or_create("k", fetch) == 7
+
+
+async def test_cancelling_one_track_leaves_the_url_batch_to_the_others():
+    client = DeezerClient(Config.defaults())
+    runs = []
+
+    async def resolve(fmt):
+        runs.append(fmt)
+        await asyncio.sleep(0.01)
+
+    client._batch_resolve_urls = resolve
+    first, second = (
+        asyncio.create_task(client._ensure_url_batch("FLAC")) for _ in range(2)
+    )
+    await asyncio.sleep(0)
+    first.cancel()
+
+    await second
+    await client._ensure_url_batch("FLAC")
+    assert first.cancelled()
+    assert runs == ["FLAC"]

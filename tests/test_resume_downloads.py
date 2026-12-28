@@ -37,7 +37,9 @@ class _RangeServer:
         self.payload = payload
         self.validators = VALIDATORS if validators is None else validators
         self.mode = mode
+        self.validators_on_416 = False
         self.ranges: list[str | None] = []
+        self.if_ranges: list[str | None] = []
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -47,9 +49,13 @@ class _RangeServer:
             def do_GET(self):
                 range_header = self.headers.get("Range")
                 outer.ranges.append(range_header)
+                outer.if_ranges.append(self.headers.get("If-Range"))
                 if outer.mode == "complete" and range_header:
                     self.send_response(416)
                     self.send_header("Content-Range", f"bytes */{len(outer.payload)}")
+                    if outer.validators_on_416:
+                        for name, value in outer.validators.items():
+                            self.send_header(name, value)
                     self.end_headers()
                     return
                 if range_header and outer.mode == "resume":
@@ -160,6 +166,48 @@ async def test_requests_accepts_already_complete_part_on_416(tmp_path, payload):
 
     assert server.ranges == [f"bytes={len(payload)}-"]
     assert part.read_bytes() == payload
+
+
+async def _download(url: str, part: Path, use_aiohttp: bool) -> None:
+    """Resume *part* with either of the two download implementations."""
+    if not use_aiohttp:
+        await fast_async_download(str(part), url, {}, lambda _n: None, resume=True)
+        return
+    async with aiohttp.ClientSession() as session:
+        downloadable = DeezerDownloadable(
+            session, {"id": 1, "url": url, "quality": 2, "quality_to_size": [0] * 3}
+        )
+        downloadable.resume = True
+        await downloadable._download(str(part), lambda _n: None)
+
+
+@pytest.mark.parametrize("use_aiohttp", [False, True])
+async def test_a_complete_part_of_another_file_is_downloaded_again(
+    tmp_path, use_aiohttp
+):
+    """Same size, but the 416 says the file is not the one the part came from."""
+    new = b"N" * 30_000
+    dates = {"old": "Mon, 01 Jan 2024 00:00:00 GMT", "new": "x"}
+    server = _RangeServer(
+        new, "complete", {"ETag": 'W/"2"', "Last-Modified": dates["new"]}
+    )
+    server.validators_on_416 = True
+    part = tmp_path / "track.flac.part"
+    _seed_part(
+        part,
+        b"O" * len(new),
+        server.url,
+        len(new),
+        {"ETag": 'W/"1"', "Last-Modified": dates["old"]},
+    )
+    try:
+        await _download(server.url, part, use_aiohttp)
+    finally:
+        server.close()
+
+    assert part.read_bytes() == new
+    # A weak ETag is not allowed in If-Range: the date is sent instead.
+    assert server.if_ranges == [dates["old"], None]
 
 
 async def test_atomic_download_preserves_destination_and_part_on_network_error(

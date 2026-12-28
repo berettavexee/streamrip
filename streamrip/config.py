@@ -513,17 +513,43 @@ def _backup_config(path: str, contents: str, version: object) -> str | None:
     label = "".join(c if c.isalnum() or c in ".-" else "_" for c in str(version))
     backup = f"{path}.v{label}.bak"
     try:
-        fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            if os.name == "posix":
-                os.fchmod(f.fileno(), 0o600)
-            f.write(contents)
-            f.flush()
-            os.fsync(f.fileno())
+        # An earlier backup is only replaced by a complete one.
+        temporary = _write_private_copy(contents, os.path.dirname(backup) or ".")
+        try:
+            os.replace(temporary, backup)
+        except OSError:
+            os.unlink(temporary)
+            raise
     except OSError as e:
         logger.warning("Could not back up the config to %s: %s", backup, e)
         return None
     return backup
+
+
+def _write_private_copy(contents: str, folder: str | None = None) -> str:
+    """Write a config's contents to a new file, readable by its owner only.
+
+    Args:
+        contents: What to write.
+        folder: Where to create the file; the system's temporary folder if
+            ``None``.
+
+    Returns:
+        The path of the new file, safely on disk.
+
+    Raises:
+        OSError: When it cannot be written. Nothing is left behind.
+    """
+    fd, path = tempfile.mkstemp(prefix=".streamrip-config-", dir=folder)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(contents)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        os.unlink(path)
+        raise
+    return path
 
 
 def _write_config(path: str, toml: TOMLDocument) -> None:
@@ -545,27 +571,18 @@ def _write_config(path: str, toml: TOMLDocument) -> None:
         _write_config_in_place(target, contents)
         return
     try:
-        fd, temporary = tempfile.mkstemp(
-            prefix=".streamrip-config-", dir=os.path.dirname(target)
-        )
+        temporary = _write_private_copy(contents, os.path.dirname(target))
     except PermissionError:
         _write_config_in_place(target, contents)
         return
 
     try:
-        with os.fdopen(fd, "w") as f:
-            f.write(contents)
-            f.flush()
-            os.fsync(f.fileno())
-        try:
-            os.replace(temporary, target)
-        except OSError:
-            _write_config_in_place(target, contents)
-            os.unlink(temporary)
-    except BaseException:
+        os.replace(temporary, target)
+    except OSError:
+        _write_config_in_place(target, contents)
+    finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
-        raise
 
 
 def _write_config_in_place(path: str, contents: str) -> None:
@@ -573,7 +590,8 @@ def _write_config_in_place(path: str, contents: str) -> None:
 
     An existing file is chmodded before it is truncated, so its old contents
     are not exposed in between. When the write fails or is interrupted, the old
-    contents are put back.
+    contents are put back; if that fails too, they are saved in the temporary
+    folder and the error log says where.
 
     Args:
         path: The config file to rewrite.
@@ -590,12 +608,33 @@ def _write_config_in_place(path: str, contents: str) -> None:
         try:
             _overwrite(f, contents.encode("utf-8"))
         except BaseException:
-            _overwrite(f, old)
+            try:
+                _overwrite(f, old)
+            except OSError:
+                _rescue(path, old)
             raise
+
+
+def _rescue(path: str, contents: bytes) -> None:
+    """Save the contents of a config file that could not be restored.
+
+    Args:
+        path: The damaged config file.
+        contents: What it held before.
+    """
+    try:
+        copy = _write_private_copy(contents.decode("utf-8", "replace"))
+    except (OSError, ValueError) as e:
+        logger.critical("%s is damaged and could not be saved elsewhere: %s", path, e)
+    else:
+        logger.critical("%s is damaged. Its previous contents are in %s", path, copy)
 
 
 def _overwrite(file: FileIO, data: bytes) -> None:
     """Replace the contents of an open, unbuffered file.
+
+    It is only shortened at the end. Emptying it first would give its space
+    back, which a disk that has just filled up may not have any more.
 
     Args:
         file: The file, open for reading and writing.
@@ -605,10 +644,10 @@ def _overwrite(file: FileIO, data: bytes) -> None:
         OSError: When the data cannot be written in full.
     """
     file.seek(0)
-    file.truncate(0)
     view = memoryview(data)
     while view:
         view = view[file.write(view) :]
+    file.truncate()
     os.fsync(file.fileno())
 
 

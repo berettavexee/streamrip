@@ -89,15 +89,21 @@ def _destination_lock(path: str) -> asyncio.Lock:
     transfers, but not the tagging and conversion that follow: without this, the
     second download replaces the file while the first is being tagged.
 
+    The extension is left out, since a conversion or a fallback to a lower
+    quality changes it: ``song.flac`` and ``song.mp3`` can both end up as
+    ``song.mp3``.
+
     Args:
         path: The path of the downloaded file, before any conversion.
 
     Returns:
-        A lock shared by every track with this path, freed with its last user.
+        A lock shared by every track with this path, whatever its extension,
+        and freed with its last user.
     """
-    lock = _destination_locks.get(path)
+    stem = os.path.splitext(path)[0]
+    lock = _destination_locks.get(stem)
     if lock is None:
-        lock = _destination_locks[path] = asyncio.Lock()
+        lock = _destination_locks[stem] = asyncio.Lock()
     return lock
 
 
@@ -513,9 +519,10 @@ class Track(Media):
         :attr:`download_path` is updated to the converted file, whose
         extension differs from the source's.
 
-        The file is tagged again afterwards because ffmpeg does not reliably
-        carry every field across a container change, and writes no tags at all
-        for some containers (AIFF among them). Only the containers
+        The result is tagged again because ffmpeg does not reliably carry every
+        field across a container change, and writes no tags at all for some
+        containers (AIFF among them). That happens before it replaces the
+        original, which is thus still there if it fails. Only the containers
         :func:`tag_file` knows how to write are re-tagged; the others (opus,
         ogg, ...) keep whatever ffmpeg copied over, since calling
         :func:`tag_file` on them would raise.
@@ -543,17 +550,19 @@ class Track(Media):
             bit_depth=c.bit_depth,
             remove_source=True,  # always going to delete the old file
         )
-        await engine.convert()
-        self.download_path = engine.final_fn  # because the extension changed
 
-        ext = os.path.splitext(self.download_path)[1].lstrip(".").lower()
-        if ext in TAGGABLE_EXTENSIONS:
-            await tag_file(
-                self.download_path,
-                self.meta,
-                self.cover_path,
-                self.config.session.metadata.exclude,
-            )
+        async def retag(path: str) -> None:
+            ext = os.path.splitext(path)[1].lstrip(".").lower()
+            if ext in TAGGABLE_EXTENSIONS:
+                await tag_file(
+                    path,
+                    self.meta,
+                    self.cover_path,
+                    self.config.session.metadata.exclude,
+                )
+
+        await engine.convert(finalize=retag)
+        self.download_path = engine.final_fn  # because the extension changed
 
     def _set_download_path(self):
         c = self.config.session.filepaths

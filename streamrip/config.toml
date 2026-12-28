@@ -174,7 +174,8 @@ source = "qobuz"
 # on this one.
 fallback_source = ""
 # API key for Last.fm — required for user library and artist track URLs.
-# Register a free key at https://www.last.fm/api/account/create
+# Register a key at https://www.last.fm/api/account/create
+# Since December 2026, Last.fm may require its owner to have a Pro subscription.
 api_key = ""
 # Maximum number of tracks to fetch for user library and artist top-track URLs.
 # Increase to download more; set to 0 for no limit (may fetch thousands of tracks).

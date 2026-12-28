@@ -884,6 +884,19 @@ async def test_postprocess_skips_conversion_when_disabled():
 # Track._convert
 # ---------------------------------------------------------------------------
 
+CONVERTED_TEMPORARY = "/dl/album/.streamrip-tmp"
+
+
+def _engine(final_fn: str) -> MagicMock:
+    """A converter that runs no ffmpeg but completes its result as the real one."""
+    engine = MagicMock(final_fn=final_fn)
+
+    async def convert(finalize):
+        await finalize(CONVERTED_TEMPORARY + os.path.splitext(final_fn)[1])
+
+    engine.convert = AsyncMock(side_effect=convert)
+    return engine
+
 
 async def test_convert_calls_engine_and_updates_path():
     cfg = _config(conversion_enabled=True)
@@ -893,9 +906,7 @@ async def test_convert_calls_engine_and_updates_path():
     t = _track(cfg=cfg)
     t.download_path = "/dl/album/01 - Song.flac"
 
-    engine = MagicMock()
-    engine.convert = AsyncMock()
-    engine.final_fn = "/dl/album/01 - Song.mp3"
+    engine = _engine("/dl/album/01 - Song.mp3")
 
     with (
         patch(
@@ -909,9 +920,9 @@ async def test_convert_calls_engine_and_updates_path():
     engine.convert.assert_awaited_once()
     assert t.download_path == "/dl/album/01 - Song.mp3"
     # ffmpeg drops fields across a container change (ISRC and lyrics, at
-    # least), so the converted file is tagged again.
+    # least), so the converted file is tagged again, before it is published.
     mock_tag.assert_awaited_once_with(
-        "/dl/album/01 - Song.mp3",
+        f"{CONVERTED_TEMPORARY}.mp3",
         t.meta,
         t.cover_path,
         t.config.session.metadata.exclude,
@@ -946,9 +957,7 @@ async def test_convert_passes_lossy_bitrate(codec, rate, expected_arg):
     t.download_path = "/dl/album/01 - Song.flac"
 
     real_class = converter_mod.get(codec)
-    engine = MagicMock()
-    engine.convert = AsyncMock()
-    engine.final_fn = "/dl/album/01 - Song.opus"
+    engine = _engine("/dl/album/01 - Song.opus")
     engine_class = MagicMock(return_value=engine)
     engine_class.lossless = real_class.lossless
     engine_class.get_quality_arg = real_class.get_quality_arg
@@ -971,9 +980,7 @@ async def test_convert_retags_taggable_containers(ext):
     t = _track(cfg=cfg)
     t.download_path = "/dl/album/01 - Song.flac"
 
-    engine = MagicMock()
-    engine.convert = AsyncMock()
-    engine.final_fn = f"/dl/album/01 - Song.{ext}"
+    engine = _engine(f"/dl/album/01 - Song.{ext}")
 
     with (
         patch(
@@ -1000,9 +1007,7 @@ async def test_convert_skips_retag_for_untaggable_containers(ext):
     t = _track(cfg=cfg)
     t.download_path = "/dl/album/01 - Song.flac"
 
-    engine = MagicMock()
-    engine.convert = AsyncMock()
-    engine.final_fn = f"/dl/album/01 - Song.{ext}"
+    engine = _engine(f"/dl/album/01 - Song.{ext}")
 
     with (
         patch(
@@ -1115,9 +1120,7 @@ async def test_convert_retag_matches_extension_case_insensitively():
     t = _track(cfg=cfg)
     t.download_path = "/dl/album/01 - Song.flac"
 
-    engine = MagicMock()
-    engine.convert = AsyncMock()
-    engine.final_fn = "/dl/album/01 - Song.AIFF"
+    engine = _engine("/dl/album/01 - Song.AIFF")
 
     with (
         patch(

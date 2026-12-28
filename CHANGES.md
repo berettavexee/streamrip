@@ -27,16 +27,17 @@ The main evolutions focus on Deezer and the following areas:
 
 ## Data safety
 
-- A conversion that cannot be moved into place (full disk, permissions) no longer loses the track: the original is removed only once the converted file is there. The temporary file is now in the destination folder instead of `/tmp`, and a track left without any file is recorded as failed.
-- A config written by a newer version is left untouched instead of being rewritten with this version's settings. An older one is saved as `config.toml.v<version>.bak` before it is migrated.
-- A partial download is resumed only when the server identifies the file (strong `ETag` or `Last-Modified`): two versions of the same size could be spliced together.
+- A conversion that cannot be moved into place (full disk, permissions) no longer loses the track: the original is removed only once the converted file is there. The temporary file is now in the destination folder instead of `/tmp`, and a track left without any file is recorded as failed. The converted file is also tagged before it replaces the original, which used to be gone already when tagging failed.
+- A config written by a newer version is left untouched instead of being rewritten with this version's settings. An older one is saved as `config.toml.v<version>.bak` before it is migrated. When a config can neither be rewritten nor restored, its previous contents are saved in the temporary folder and the log says where.
+- A partial download is resumed only when the server identifies the file (strong `ETag` or `Last-Modified`): two versions of the same size could be spliced together. A partial that is already complete is checked the same way.
 - `rip repair` no longer retries tracks that have succeeded since, keeps the record of earlier successes when a retry fails or is interrupted, and refuses `--no-db` instead of altering the databases. Albums that cannot be resolved are recorded too, so it can retry them.
 - Downloads and failures are identified by service and type as well as id. A Deezer track could make a Qobuz or Tidal track with the same number look already downloaded, and hide its failure from `rip repair`. Existing databases are migrated on first use, after a copy to `<database>.v0.bak`. Their downloads carry no service, so they still count for all of them and nothing is downloaded again.
-- Dry runs no longer write to the databases, create folders or download covers.
-- A URL given twice is downloaded once, and two items leading to the same file are handled one after the other: the second download could replace the file while the first was being tagged or converted.
-- `rip` exits with a non-zero code on failure: 3 when at least one item failed, 1 when the config cannot be used. It used to exit with 0. The summary also counts items that failed before their download started.
+- Dry runs no longer create, migrate or write to the databases, create folders or download covers. `rip --dry-run repair` leaves them alone too.
+- The downloads and failed-downloads databases must be two different files; sharing one is refused with an explanation instead of failing later.
+- A URL given twice is downloaded once, and two items leading to the same file are handled one after the other: the second download could replace the file while the first was being tagged or converted. That includes files that only share their name once converted (`song.flac` and `song.mp3`).
+- `rip` exits with a non-zero code on failure: 3 when at least one item failed, 1 when the config cannot be used. It used to exit with 0. The summary also counts items that failed before their download started, and Last.fm or CSV tracks found on no source. `rip repair` exits with 3 as long as an item is still failed.
 - The `non_albums` discography filter now removes EPs and singles; it was read but never applied.
-- Cancelling one Deezer request no longer cancels the others waiting for the same data.
+- Cancelling one Deezer request no longer cancels the others waiting for the same data, or for the same batch of download URLs.
 
 ## Tidal and robustness
 
@@ -69,7 +70,7 @@ The main evolutions focus on Deezer and the following areas:
 - Fix `SNG_ID` absent from a GW response no longer raises unhandled `KeyError` — falls back to `0` via `_gw_int()`
 - Fix bare `int()` on `EXPLICIT_LYRICS`, `TRACK_NUMBER`, `DISK_NUMBER` replaced by `_gw_int()` — no longer raises `ValueError` when the field is absent or an empty string
 - Fix BPM value of `float('inf')` (valid in Python float arithmetic) now rejected — previously caused `OverflowError` downstream when converting to `int`
-- Fix `asyncio.CancelledError` in `_TaskCache.get_or_create` now properly evicts the failed task before re-raising (`except BaseException` instead of `except Exception`)
+- `_TaskCache` evicts a failed or cancelled task, so the next caller retries it; cancelling one caller leaves the task running for the others
 - `bit_depth` and `sampling_rate` read from the API response instead of hardcoded constants, preparing for tracks that may report non-CD quality values
 
 - Support for `link.deezer.com/s/` short URLs ([#887](https://github.com/nathom/streamrip/pull/887))
@@ -192,6 +193,7 @@ The main evolutions focus on Deezer and the following areas:
 
 ## Last.fm
 
+- When the Last.fm API refuses a request, the error gives its reason and not only the HTTP status. Since December 2026 it can be "Pro Required": the owner of the API key needs a Last.fm Pro subscription.
 - Score-based track matching: instead of blindly accepting the first search result, up to 10 candidates are fetched and ranked by a weighted composite score (60 % title + 40 % artist similarity via `SequenceMatcher`). The best match is returned and its score is logged at DEBUG level for post-mortem analysis. A configurable `min_score` threshold (0–1, default 0.85) rejects candidates that fall below it and logs a WARNING — raises to reduce false positives, lower if too many tracks are skipped.
 - Collaboration credits (`feat. X`, `with Y`, etc.) are stripped from the search query before hitting the API, improving hit rate for tracks whose title includes a featured artist — the scorer still compares against the full original title.
 - Support user library URLs (`/user/{username}/library/tracks`), loved-track URLs (`/user/{username}/loved`), and artist top-track URLs (`/music/{Artist}/+tracks`) via the Last.fm public API; requires setting `api_key` in `[lastfm]` (free key at https://www.last.fm/api/account/create). The optional `date_preset` query parameter is honoured for user library URLs; it is not supported by the public API for artist URLs (all-time results are returned with a warning). A configurable `max_tracks` (default 50) caps the number of tracks fetched to prevent silent multi-minute pagination on accounts with thousands of loved or scrobbled tracks.

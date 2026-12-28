@@ -98,6 +98,46 @@ def _has_validator(metadata: dict) -> bool:
     return bool((etag and not etag.startswith("W/")) or metadata.get("last_modified"))
 
 
+def _if_range(metadata: dict) -> str:
+    """Return the ``If-Range`` value that makes a resume safe.
+
+    With it, a server whose file has changed answers with the whole new file
+    instead of a range of it. A weak ETag is not allowed there, so the date is
+    used instead.
+
+    Args:
+        metadata: Resume metadata with a validator (see :func:`_has_validator`).
+
+    Returns:
+        The strong ETag, or the Last-Modified date without one.
+    """
+    etag = metadata.get("etag")
+    if etag and not etag.startswith("W/"):
+        return etag
+    return metadata["last_modified"]
+
+
+def _is_complete(metadata: dict, offset: int, headers) -> bool:
+    """Tell whether a ``416`` answer means the partial file is the whole file.
+
+    Args:
+        metadata: The partial file's resume metadata.
+        offset: Its size.
+        headers: The headers of the response.
+
+    Returns:
+        True when the server's file has that size and no other identity. Servers
+        often leave the validators out of a 416; ``If-Range`` then vouches for
+        the file, since they answer 200 when it does not match.
+    """
+    if _content_range_total(headers.get("Content-Range")) != offset:
+        return False
+    return offset == metadata["total"] and all(
+        headers.get(header) in (None, metadata.get(key))
+        for key, header in (("etag", "ETag"), ("last_modified", "Last-Modified"))
+    )
+
+
 def _read_resume_metadata(path: str, url: str) -> dict | None:
     """Return the identity stored for a partial file, if it allows a resume.
 
@@ -254,13 +294,9 @@ async def fast_async_download(path, url, headers, callback, resume: bool = False
         for _attempt in range(2):
             # Audio does not compress, and sizes are only comparable without it.
             request_headers = {**headers, "Accept-Encoding": "identity"}
-            if offset:
+            if offset and metadata is not None:
                 request_headers["Range"] = f"bytes={offset}-"
-                validator = (metadata or {}).get("etag") or (metadata or {}).get(
-                    "last_modified"
-                )
-                if validator and not validator.startswith("W/"):
-                    request_headers["If-Range"] = validator
+                request_headers["If-Range"] = _if_range(metadata)
             with requests.get(
                 url,
                 headers=request_headers,
@@ -269,9 +305,9 @@ async def fast_async_download(path, url, headers, callback, resume: bool = False
                 timeout=REQUESTS_TIMEOUT,
             ) as resp:
                 if offset and resp.status_code == 416:
-                    if metadata is not None and _content_range_total(
-                        resp.headers.get("Content-Range")
-                    ) == offset == metadata.get("total"):
+                    if metadata is not None and _is_complete(
+                        metadata, offset, resp.headers
+                    ):
                         return
                     offset = 0
                     metadata = None
@@ -512,19 +548,15 @@ class DeezerDownloadable(Downloadable):
         # Audio does not compress, and sizes are only comparable without it.
         headers = {"Accept-Encoding": "identity"}
         request_kwargs: dict[str, Any] = {"allow_redirects": True, "headers": headers}
-        if offset:
+        if offset and metadata is not None:
             headers["Range"] = f"bytes={offset}-"
-            validator = (metadata or {}).get("etag") or (metadata or {}).get(
-                "last_modified"
-            )
-            if validator and not validator.startswith("W/"):
-                headers["If-Range"] = validator
+            headers["If-Range"] = _if_range(metadata)
 
         async with self.session.get(self.url, **request_kwargs) as resp:
             if offset and resp.status == 416:
-                if metadata is not None and _content_range_total(
-                    resp.headers.get("Content-Range")
-                ) == offset == metadata.get("total"):
+                if metadata is not None and _is_complete(
+                    metadata, offset, resp.headers
+                ):
                     return
                 return await self._download(
                     path, callback, _resume=resume_enabled, _restart=True
