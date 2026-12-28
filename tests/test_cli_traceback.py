@@ -62,4 +62,5 @@ def test_update_notice_does_not_replace_the_fork_with_upstream():
 
     assert "9.9.9" in notice
     assert "git+https://github.com/berettavexee/streamrip.git@dev" in notice
+    assert "uv tool upgrade streamrip" in notice
     assert "install streamrip" not in notice

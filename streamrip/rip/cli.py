@@ -29,8 +29,9 @@ logger = logging.getLogger("streamrip")
 
 
 # PyPI's "streamrip" is the upstream project: upgrading from there would replace
-# this fork, and lose its fixes.
-FORK_UPGRADE_COMMAND = (
+# this fork, and lose its fixes. The right command depends on how it was installed.
+FORK_UV_UPGRADE_COMMAND = "uv tool upgrade streamrip"
+FORK_PIP_UPGRADE_COMMAND = (
     "pip3 install --upgrade git+https://github.com/berettavexee/streamrip.git@dev"
 )
 
@@ -46,8 +47,11 @@ def _update_notice(latest_version: str) -> str:
     """
     return (
         f"\n[green]Upstream streamrip [cyan]v{latest_version}[/cyan] is available. "
-        "This is a fork: to update it, run "
-        f"[white][bold]{FORK_UPGRADE_COMMAND}[/bold][/white][/green]\n"
+        "This is a fork: to update it, run\n"
+        f"  [white][bold]{FORK_UV_UPGRADE_COMMAND}[/bold][/white] "
+        "if you installed it with uv, or\n"
+        f"  [white][bold]{FORK_PIP_UPGRADE_COMMAND}[/bold][/white] "
+        "if you installed it with pip.[/green]\n"
     )
 
 
