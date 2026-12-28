@@ -4,7 +4,7 @@
 # suivant pour une version 0.x (`>=0.7.2,<0.8.0`).
 [project]
 name = "streamrip"
-version = "3.0.0"
+version = "3.0.1"
 description = "A fast, all-in-one music downloader for Qobuz, Deezer and Tidal"
 authors = [{ name = "nathom", email = "nathanthomas707@gmail.com" }]
 license = "GPL-3.0-only"
