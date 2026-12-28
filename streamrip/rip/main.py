@@ -168,7 +168,7 @@ class Main:
             return_exceptions=True,
         )
         for (url, parsed), result in zip(url_pairs, results):
-            if isinstance(result, Exception):
+            if isinstance(result, BaseException):
                 self.database.record_error(parsed.source, "url", url)
                 logger.warning("Skipping %s: %s", url, result)
                 console.print(
@@ -244,10 +244,14 @@ class Main:
             )
             new_media: list[Media] = []
             for p, result in zip(self.pending, results):
-                if isinstance(result, Exception):
-                    logger.error("Failed to resolve %s: %s", p, result)
-                    if p.outcome is None:  # else see resolve_pending
+                # BaseException: a cancelled item is a CancelledError here, and
+                # neither a Media nor something resolve_pending has recorded.
+                if isinstance(result, BaseException):
+                    logger.error("Failed to resolve %s: %r", p, result)
+                    if p.outcome is None:
                         self.database.record_error("", "item", str(p))
+                    else:
+                        p.outcome.fail()
                 elif result is not None:
                     new_media.append(result)
 
@@ -275,8 +279,8 @@ class Main:
         )
 
         for item, result in zip(self.media, results):
-            if isinstance(result, Exception):
-                logger.error(f"Error processing media item: {result}")
+            if isinstance(result, BaseException):  # as in resolve()
+                logger.error("Error processing media item: %r", result)
                 # Media.rip and Track.rip have normally recorded it already;
                 # counting the same item twice changes nothing.
                 o = item.outcome
@@ -330,9 +334,11 @@ class Main:
                     # ended the session, if any, must not be replaced.
                     logger.warning("Could not close a connection: %s", e)
 
-        # close global progress bar manager
-        clear_progress()
         # We remove artwork tempdirs here because multiple singles
         # may be able to share downloaded artwork in the same `rip` session
         # We don't know that a cover will not be used again until end of execution
-        remove_artwork_tempdirs()
+        for clean_up in (clear_progress, remove_artwork_tempdirs):
+            try:
+                clean_up()
+            except Exception as e:  # as above
+                logger.warning("Could not clean up: %s", e)

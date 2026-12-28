@@ -292,7 +292,8 @@ class PendingPlaylist(Pending):
         ids = meta.ids()
         # A user's loved tracks and an artist's top tracks are both resolved as
         # playlists, so capping here covers all three. Truncation happens before
-        # any track is resolved, so nothing is fetched only to be discarded.
+        # any track is resolved; Deezer has already fetched the metadata of all
+        # the loved tracks, in batches of 50.
         max_tracks = self.config.session.cli.max_tracks
         if max_tracks > 0 and len(ids) > max_tracks:
             logger.info(

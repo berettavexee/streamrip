@@ -138,6 +138,29 @@ def test_the_lastfm_section_becomes_the_csv_one(tmp_path):
     assert "lastfm" not in tomlkit.parse(path.read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize(
+    ("section", "source", "fallback", "expected"),
+    [
+        ("lastfm", "soundcloud", "", ("qobuz", "")),
+        ("lastfm", "soundcloud", "deezer", ("deezer", "")),
+        ("lastfm", "soundcloud", "soundcloud", ("qobuz", "")),
+        ("lastfm", "tidal", "soundcloud", ("tidal", "")),
+        ("csv", "soundcloud", "deezer", ("deezer", "")),
+    ],
+)
+def test_a_removed_service_is_not_kept_as_a_source(section, source, fallback, expected):
+    """`rip csv` would refuse to start with it, even as a mere fallback."""
+    new = {"csv": {"source": "qobuz", "fallback_source": "", "min_score": 0.85}}
+    old = {section: {"source": source, "fallback_source": fallback, "min_score": 0.7}}
+
+    update_config(old, new)
+
+    csv = new["csv"]
+    assert (csv["source"], csv["fallback_source"]) == expected
+    assert csv["min_score"] == pytest.approx(0.7)
+    assert old[section]["source"] == source
+
+
 def test_config_throws_outdated():
     with pytest.raises(Exception, match="update"):
         _ = Config(OLD_CONFIG)

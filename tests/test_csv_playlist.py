@@ -258,3 +258,67 @@ async def test_make_query_score_below_threshold(caplog):
     assert track_id is None
     assert s.failed == 1
     assert any("Rejecting match" in r.message for r in caplog.records)
+
+
+def _match(track_id, title):
+    match = MagicMock(id=track_id, artist="Artist", duration=None)
+    match.name = title
+    return match
+
+
+async def test_a_failed_search_only_loses_its_own_track(tmp_path):
+    fallback = _client(source="qobuz")
+    fallback.search.side_effect = RuntimeError("HTTP 500")
+    pl = _pending(fallback)
+    pl.config.session.downloads.folder = str(tmp_path)
+
+    async def search(_kind, query, limit):
+        if query.startswith("Bad"):
+            raise RuntimeError("HTTP 503")
+        return [query]
+
+    pl.client.search = search
+    parsed = ("PL", [("Good", "Artist", None), ("Bad", "Artist", None)])
+    with (
+        patch("streamrip.media.csv_playlist.parse_csv", return_value=parsed),
+        patch("streamrip.media.csv_playlist.SearchResults.from_pages") as results,
+    ):
+        results.return_value.results = [_match("1", "Good")]
+        playlist = await pl.resolve()
+
+    assert [track.id for track in playlist.tracks] == ["1"]
+    pl.db.record_error.assert_called_once_with("CSV", "unmatched", "Artist - Bad")
+
+
+async def test_the_fallback_is_tried_after_a_failed_search():
+    pl = _pending(_client(source="qobuz"))
+    pl.client.search.side_effect = RuntimeError("HTTP 503")
+    pl.fallback_client.search.return_value = ["page"]
+    status = PendingCsvPlaylist.Status(0, 0, 1)
+
+    with patch("streamrip.media.csv_playlist.SearchResults.from_pages") as results:
+        results.return_value.results = [_match("9", "Song")]
+        found = await pl._make_query("Song", "Artist", None, status, lambda: None)
+
+    assert found == ("9", True)
+    assert (status.found, status.failed) == (1, 0)
+
+
+async def test_searches_are_bounded():
+    pl = _pending()
+    active = most = 0
+
+    async def search(_kind, _query, limit):
+        nonlocal active, most
+        active += 1
+        most = max(most, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return []
+
+    pl.client.search = search
+    status = PendingCsvPlaylist.Status(0, 0, 100)
+    await pl._match_all([("T", "A", None)] * 100, status, lambda: None)
+
+    assert most == 20
+    assert status.failed == 100

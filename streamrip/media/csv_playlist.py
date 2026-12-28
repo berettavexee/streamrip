@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import os
-from contextlib import ExitStack
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn
@@ -21,6 +21,10 @@ from .media import Pending
 from .playlist import PendingPlaylistTrack, Playlist
 
 logger = logging.getLogger("streamrip")
+
+# Searches in flight at once. The clients limit their own request rate; this
+# keeps the size of the file from deciding how many wait for them.
+_MAX_SEARCHES = 20
 
 
 @dataclass(slots=True)
@@ -68,8 +72,6 @@ class PendingCsvPlaylist(Pending):
             self.db.record_error("CSV", "playlist", self.csv_path)
             raise
 
-        requests = []
-
         s = self.Status(0, 0, len(titles_artists))
         if self.config.session.cli.progress_bars:
             with Progress(
@@ -99,19 +101,9 @@ class PendingCsvPlaylist(Pending):
                         ),
                     )
 
-                for title, artist, duration in titles_artists:
-                    requests.append(
-                        self._make_query(title, artist, duration, s, callback)
-                    )
-                results: list[tuple[str | None, bool]] = await asyncio.gather(*requests)
+                results = await self._match_all(titles_artists, s, callback)
         else:
-
-            def callback():
-                pass
-
-            for title, artist, duration in titles_artists:
-                requests.append(self._make_query(title, artist, duration, s, callback))
-            results = await asyncio.gather(*requests)
+            results = await self._match_all(titles_artists, s, lambda: None)
 
         parent = self.config.session.downloads.folder
         folder = os.path.join(parent, clean_filepath(clean_filename(playlist_title)))
@@ -166,15 +158,43 @@ class PendingCsvPlaylist(Pending):
 
         return Playlist(playlist_title, self.config, self.client, pending_tracks)
 
+    async def _match_all(
+        self,
+        titles_artists: list[tuple[str, str, int | None]],
+        search_status: Status,
+        callback: Callable[[], None],
+    ) -> list[tuple[str | None, bool]]:
+        """Look for every track, a few at a time.
+
+        Args:
+            titles_artists: The title, artist and duration of each track.
+            search_status: Mutable counter updated with found/failed totals.
+            callback: Called after each track.
+
+        Returns:
+            What :meth:`_make_query` returned for each track, in order.
+        """
+        slots = asyncio.Semaphore(_MAX_SEARCHES)
+
+        async def match(title: str, artist: str, duration: int | None):
+            async with slots:
+                return await self._make_query(
+                    title, artist, duration, search_status, callback
+                )
+
+        return await asyncio.gather(*[match(*entry) for entry in titles_artists])
+
     async def _make_query(
         self,
         title: str,
         artist: str,
         duration: int | None,
         search_status: Status,
-        callback,
+        callback: Callable[[], None],
     ) -> tuple[str | None, bool]:
         """Search for a track with the main source, and use fallback source if that fails.
+
+        A search that ends in an error counts as finding nothing on that source.
 
         The search query strips collaboration credits (e.g. "feat. X") from the
         title to improve API hit rate. Candidates are ranked by a weighted
@@ -244,44 +264,36 @@ class PendingCsvPlaylist(Pending):
                 return None
             return best.id
 
-        with ExitStack() as stack:
-            stack.callback(callback)
-            pages = await self.client.search("track", query, limit=10)
-            if len(pages) > 0:
-                best = _best_id(pages, self.client.source)
+        try:
+            for client, is_fallback in (
+                (self.client, False),
+                (self.fallback_client, True),
+            ):
+                if client is None:
+                    continue
+                try:
+                    pages = await client.search("track", query, limit=10)
+                    best = _best_id(pages, client.source) if pages else None
+                except Exception as e:
+                    # One failed search must not lose the rest of the list.
+                    logger.error(
+                        "Search for '%s' by '%s' failed on %s: %r",
+                        title,
+                        artist,
+                        client.source,
+                        e,
+                    )
+                    continue
                 if best is not None:
                     search_status.found += 1
-                    return best, False
-
-            if self.fallback_client is None:
+                    return best, is_fallback
                 logger.debug(
                     "No result found for '%s' by '%s' on %s",
                     title,
                     artist,
-                    self.client.source,
+                    client.source,
                 )
-                search_status.failed += 1
-                return None, False
-
-            pages = await self.fallback_client.search("track", query, limit=10)
-            if len(pages) > 0:
-                best = _best_id(pages, self.fallback_client.source)
-                if best is not None:
-                    logger.debug(
-                        "Found result for '%s' by '%s' on fallback source %s",
-                        title,
-                        artist,
-                        self.fallback_client.source,
-                    )
-                    search_status.found += 1
-                    return best, True
-
-            logger.debug(
-                "No result found for '%s' by '%s' on primary source %s or fallback source %s",
-                title,
-                artist,
-                self.client.source,
-                self.fallback_client.source,
-            )
             search_status.failed += 1
-        return None, False
+            return None, False
+        finally:
+            callback()

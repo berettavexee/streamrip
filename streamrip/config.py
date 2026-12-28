@@ -684,6 +684,30 @@ def _nested_set(dictionary, *keys, val):
 
 # Sections that changed name: a user's settings follow.
 _RENAMED_SECTIONS = {"lastfm": "csv"}
+_REMOVED_SOURCES = {"soundcloud"}
+
+
+def _without_removed_sources(section: dict) -> dict:
+    """Drop the services that no longer exist from old ``[csv]`` settings.
+
+    Args:
+        section: The section of the old config, left unchanged.
+
+    Returns:
+        A copy without them. The fallback takes the place of a removed main
+        source; a key left out gets the template's default.
+    """
+    section = dict(section)
+    if section.get("fallback_source") in _REMOVED_SOURCES:
+        section["fallback_source"] = ""
+    if section.get("source") in _REMOVED_SOURCES:
+        logger.warning(
+            "%s is no longer supported: check the source set in [csv]",
+            section.pop("source"),
+        )
+        if fallback := section.pop("fallback_source", ""):
+            section["source"] = fallback
+    return section
 
 
 def update_config(old_with_data: dict, new_without_data: dict):
@@ -694,12 +718,14 @@ def update_config(old_with_data: dict, new_without_data: dict):
 
     Assumes that new_without_data contains default config values of the
     latest version. A section of ``_RENAMED_SECTIONS`` is read under its new
-    name.
+    name, and ``[csv]`` does not keep a service that was removed.
     """
     old_with_data = {
         _RENAMED_SECTIONS.get(name, name): section
         for name, section in old_with_data.items()
     }
+    if "csv" in old_with_data:
+        old_with_data["csv"] = _without_removed_sources(old_with_data["csv"])
     old_keys = _get_dict_keys_r(old_with_data)
     new_keys = _get_dict_keys_r(new_without_data)
     common = old_keys.intersection(new_keys)
