@@ -49,7 +49,7 @@ TRACK_ID = "77874822"  # Pink Floyd — Comfortably Numb
 ALBUM_ID = "302127"  # Pink Floyd — The Wall
 ARTIST_ID = "130204"  # Pink Floyd
 PLAYLIST_ID = "1116189381"  # Deezer Top France (public chart)
-FAVORITES_USER_ID = "1231003"  # authenticated account used for cassette recording
+FAVORITES_USER_ID = "1234567"  # placeholder: get_user_favorites does not send it
 
 # ---------------------------------------------------------------------------
 # Helpers
