@@ -43,20 +43,20 @@ to MP3. Method and caveats in [benchmark.MD](benchmark.MD).
 
 First, install `ffmpeg`. You may choose not to install this, but some functionality will be limited.
 
-Then install this fork directly from the `dev` branch with [uv](https://docs.astral.sh/uv/getting-started/installation/) (recommended). It keeps `rip` in its own environment and downloads a suitable Python if you do not have one:
+Then install the latest release of this fork, which is the `main` branch, with [uv](https://docs.astral.sh/uv/getting-started/installation/) (recommended). It keeps `rip` in its own environment and downloads a suitable Python if you do not have one:
 
 ```bash
-uv tool install git+https://github.com/berettavexee/streamrip.git@dev
+uv tool install git+https://github.com/berettavexee/streamrip.git@main
 ```
 
 If the `rip` command is not found afterwards, run `uv tool update-shell` and open a new terminal. To update later, run `uv tool upgrade streamrip`.
 
-`dev` gets changes as they come. For a fixed version, replace `@dev` with the tag of a [release](https://github.com/berettavexee/streamrip/releases), such as `@v3.0.1`. `uv tool upgrade` stays on that version: to change it, install the new tag the same way.
+To get changes as they come, before they are released, replace `@main` with `@dev`. To stay on one version, use the tag of a [release](https://github.com/berettavexee/streamrip/releases), such as `@v3.0.1`: `uv tool upgrade` does not move it.
 
 Alternatively, use [pip](https://pip.pypa.io/en/stable/installation/) with [Python](https://www.python.org/downloads/) 3.12 or greater. If it fails with `externally-managed-environment`, use uv or a virtual environment:
 
 ```bash
-pip3 install git+https://github.com/berettavexee/streamrip.git@dev
+pip3 install git+https://github.com/berettavexee/streamrip.git@main
 ```
 
 > **Note:** installing plain `streamrip`, for example with `pip3 install streamrip --upgrade`, gives you the upstream release from PyPI, not this fork. Use one of the commands above to get the patches listed below.

@@ -21,7 +21,7 @@ The main evolutions focus on Deezer and the following areas:
 
 - Qobuz and Tidal credentials are sent with API requests only. They were default headers of the session shared with downloads, so CDNs, cover hosts and booklet hosts received them too.
 - A playlist named `..` no longer writes outside the download folder.
-- The update check looks at the releases of this fork, and its notice gives the uv and pip commands that install the new one. It used to compare with the upstream project on PyPI, whose version numbers are unrelated.
+- The update check looks at the releases of this fork, and its notice gives the uv and pip commands that install it. The `main` branch is always the latest release, so `uv tool upgrade` follows releases when it was installed from there. It used to compare with the upstream project on PyPI, whose version numbers are unrelated.
 - Network, metadata and tagging errors now record the track as failed, so `rip repair` can retry it; a failing size request no longer cancels the download.
 - One album failing no longer abandons the rest of an artist's or label's discography.
 

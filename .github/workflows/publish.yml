@@ -1,9 +1,13 @@
-# Builds the package when a release is published and attaches it to the release.
+# When a release is published, builds the package, attaches it to the release and
+# moves `main` to it.
+#
+# `main` is the latest release and nothing else: never commit to it. The push is
+# not forced, so it fails if `main` holds anything `dev` does not.
 #
 # Nothing goes to PyPI: the name "streamrip" there belongs to the upstream
 # project (nathom/streamrip).
 
-name: Release files
+name: Release
 
 on:
   release:
@@ -17,6 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0  # moving `main` needs the history
     # Exact tag: setup-uv has published no floating major tag since v8.
     - name: Install uv
       uses: astral-sh/setup-uv@v10.4.2
@@ -27,3 +33,6 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         TAG: ${{ github.event.release.tag_name }}
+    - name: Move main to the release
+      if: ${{ !github.event.release.prerelease }}
+      run: git push origin HEAD:refs/heads/main

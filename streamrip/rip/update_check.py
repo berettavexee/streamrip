@@ -27,9 +27,9 @@ def _update_notice(latest_version: str) -> str:
     Returns:
         A Rich markup string.
     """
-    # The tag is named because `uv tool upgrade` stays on the one that was
-    # installed.
-    source = f"git+https://github.com/{REPOSITORY}.git@v{latest_version}"
+    # `main` is the latest release (see publish.yml). Not `uv tool upgrade`: it
+    # stays on the tag that was installed, if it was one.
+    source = f"git+https://github.com/{REPOSITORY}.git@main"
     return (
         f"\n[green]streamrip [cyan]v{latest_version}[/cyan] is available "
         f"(you have v{__version__}). To install it, run\n"
