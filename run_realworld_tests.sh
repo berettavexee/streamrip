@@ -229,13 +229,16 @@ declare -a _TMP_SECRET_FILES=()
 _cleanup_tmp_secrets() {
     local _f
     for _f in ${_TMP_SECRET_FILES+"${_TMP_SECRET_FILES[@]}"}; do
-        rm -f "$_f"
+        rm -f "$_f" "$_f".v*.bak   # .bak : sauvegarde faite par une migration
     done
     return 0
 }
 # INT/TERM en plus d'EXIT : ces fichiers portent un ARL, ils ne doivent pas
-# survivre à un Ctrl-C.
-trap _cleanup_tmp_secrets EXIT INT TERM
+# survivre à un Ctrl-C. Le script s'arrête alors : les cas suivants n'auraient
+# plus de config.
+trap _cleanup_tmp_secrets EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Crée une copie temporaire de la config streamrip, en 0600 et HORS de
 # l'arborescence du projet, et l'enregistre pour suppression en sortie. Écrit
@@ -252,19 +255,31 @@ trap _cleanup_tmp_secrets EXIT INT TERM
 # globale plutôt qu'un nameref : `local -n` se résout dans la portée de la
 # fonction, où une locale homonyme le masque silencieusement (déjà vu ici).
 #
+# Le clone écrit dans ses propres bases, jamais dans celles de l'utilisateur :
+# --no-db ne protège que celle des téléchargements, un cas ordinaire ajoutait et
+# effaçait donc des lignes dans la vraie base des échecs.
+#
 # Args:
 #   $1 — chemin de la config source à cloner.
+#   $2 — dossier (du run) où placer les deux bases.
 #
 # Returns:
-#   0 et le chemin du clone dans _TMP_CONFIG ; 1 si mktemp ou la copie échoue.
+#   0 et le chemin du clone dans _TMP_CONFIG ; 1 si mktemp ou la copie échoue,
+#   ou si la config n'a pas pu être détournée vers ces bases.
 _TMP_CONFIG=""
 _make_temp_config() {
     _TMP_CONFIG=""
-    local _src="$1" _dst
+    local _src="$1" _dbs="$2" _dst
     _dst=$(mktemp -t streamrip-realworld-XXXXXX.toml) || return 1
     chmod 600 "$_dst"
-    cp "$_src" "$_dst" || return 1
     _TMP_SECRET_FILES+=("$_dst")
+    cp "$_src" "$_dst" || return 1
+    sed -i -E \
+        -e "s#^downloads_path = .*#downloads_path = \"$_dbs/downloads.db\"#" \
+        -e "s#^failed_downloads_path = .*#failed_downloads_path = \"$_dbs/failed_downloads.db\"#" \
+        "$_dst"
+    grep -qxF "downloads_path = \"$_dbs/downloads.db\"" "$_dst" || return 1
+    grep -qxF "failed_downloads_path = \"$_dbs/failed_downloads.db\"" "$_dst" || return 1
     _TMP_CONFIG="$_dst"
 }
 
@@ -703,22 +718,15 @@ run_repair_case() {
     local log="$case_dir/rip.log"
     local out="$case_dir/console.txt"
     local failed_db="$case_dir/failed_downloads.db"
-    local downloads_db="$case_dir/downloads.db"
     mkdir -p "$dl_dir"
 
-    local src_cfg
-    src_cfg=$("$PYBIN" -c 'from streamrip.config import DEFAULT_CONFIG_PATH; print(DEFAULT_CONFIG_PATH)' 2>/dev/null)
-    if [[ ! -f "$src_cfg" ]]; then
-        skip_case "$label" "config introuvable ($src_cfg)"; return
-    fi
+    local src_cfg="$BASE_CFG"
     # La copie vit hors de l'arborescence du projet : elle porte l'ARL en clair
     # le temps du run, et seule une version scrubbée rejoint le dossier de run.
-    if ! _make_temp_config "$src_cfg"; then
+    if ! _make_temp_config "$src_cfg" "$case_dir"; then
         skip_case "$label" "impossible de préparer la config temporaire"; return
     fi
     local cfg="$_TMP_CONFIG"
-    sed -i -E "s#^downloads_path = .*#downloads_path = \"$downloads_db\"#" "$cfg"
-    sed -i -E "s#^failed_downloads_path = .*#failed_downloads_path = \"$failed_db\"#" "$cfg"
 
     # Amorçage : la track est déclarée comme ayant échoué précédemment.
     "$PYBIN" - "$failed_db" "$track_id" <<'PY'
@@ -739,7 +747,7 @@ PY
     # La config exacte qui a servi est utile au diagnostic ; on en dépose une
     # copie scrubbée et on se débarrasse de l'originale sans attendre la sortie.
     cp "$cfg" "$case_dir/config.toml" && _scrub_secrets "$case_dir/config.toml"
-    rm -f "$cfg"
+    rm -f "$cfg" "$cfg".v*.bak
 
     local -a files=()
     mapfile -t files < <(find "$dl_dir" -type f \
@@ -843,7 +851,15 @@ run_all_cases() {
 CONVERT_OPTS=()
 [[ -n "$CONVERT_ALL" ]] && CONVERT_OPTS=(-c "$CONVERT_ALL")
 
-EXTRA_OPTS=("${CONVERT_OPTS[@]}")
+# Copie de la config réelle, qui n'est donc ni migrée ni modifiée par le run.
+_USER_CFG=$("$PYBIN" -c 'from streamrip.config import DEFAULT_CONFIG_PATH; print(DEFAULT_CONFIG_PATH)' 2>/dev/null)
+if [[ ! -f "$_USER_CFG" ]] || ! _make_temp_config "$_USER_CFG" "$RUN_DIR"; then
+    echo "Impossible de préparer une copie de la config ($_USER_CFG)." >&2
+    exit 1
+fi
+BASE_CFG="$_TMP_CONFIG"
+
+EXTRA_OPTS=(--config-path "$BASE_CFG" "${CONVERT_OPTS[@]}")
 run_all_cases
 EXTRA_OPTS=()
 
@@ -861,10 +877,7 @@ FREE_CFG=""
 # fichier est en 0600, hors de l'arborescence du projet, et supprimé en sortie
 # (y compris sur Ctrl-C). La config principale n'est jamais modifiée.
 _make_free_config() {
-    local src
-    src=$("$PYBIN" -c 'from streamrip.config import DEFAULT_CONFIG_PATH; print(DEFAULT_CONFIG_PATH)' 2>/dev/null)
-    [[ -f "$src" ]] || return 1
-    _make_temp_config "$src" || return 1
+    _make_temp_config "$BASE_CFG" "$RUN_DIR" || return 1
     FREE_CFG="$_TMP_CONFIG"
     # L'ARL est passé par un fichier plutôt qu'inline : un sed avec la valeur
     # dans la ligne de commande l'exposerait dans la table des processus.
