@@ -84,6 +84,37 @@ class Dummy(DatabaseInterface):
         return []
 
 
+class ReadOnly(DatabaseInterface):
+    """Expose a table without ever changing it.
+
+    Used by dry runs, which must know what is already downloaded but download
+    nothing themselves.
+    """
+
+    def __init__(self, table: DatabaseInterface):
+        """Wrap a table.
+
+        Args:
+            table: The table to read from.
+        """
+        self.table = table
+
+    def create(self):
+        pass
+
+    def contains(self, **items):
+        return self.table.contains(**items)
+
+    def add(self, *_):
+        pass
+
+    def remove(self, **_):
+        pass
+
+    def all(self):
+        return self.table.all()
+
+
 class DatabaseBase(DatabaseInterface):
     """A wrapper for an sqlite database."""
 
@@ -261,10 +292,24 @@ class Database:
     def set_downloaded(self, item_id: str):
         """Mark *item_id* as successfully downloaded.
 
+        An earlier failure is cleared, so that ``rip repair`` does not retry a
+        track that has succeeded since.
+
         Args:
             item_id: Platform-specific track identifier to persist.
         """
         self.downloads.add((item_id,))
+        self.failed.remove(media_type="track", id=item_id)
+
+    def clear_failed(self, source: str, media_type: str, id: str):
+        """Forget the recorded failure of an item, if any.
+
+        Args:
+            source: Service name (e.g. ``"deezer"``, ``"qobuz"``).
+            media_type: Entity type (e.g. ``"track"``, ``"album"``).
+            id: Platform-specific identifier of the item.
+        """
+        self.failed.remove(source=source, media_type=media_type, id=id)
 
     def get_failed_downloads(self) -> list[tuple[str, str, str]]:
         """Return all rows from the failed-downloads table.

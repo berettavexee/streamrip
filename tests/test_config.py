@@ -121,8 +121,8 @@ def test_config_throws_outdated():
         _ = Config(OLD_CONFIG)
 
 
-def test_config_file_update():
-    tmp_conf = "tests/test_config_old2.toml"
+def test_config_file_update(tmp_path):
+    tmp_conf = str(tmp_path / "config.toml")
     shutil.copy("tests/test_config_old.toml", tmp_conf)
     Config._update_file(tmp_conf, SAMPLE_CONFIG)
 
@@ -139,7 +139,6 @@ def test_config_file_update():
     assert toml["cli"]["progress_bars"] is True  # type: ignore
     assert toml["cli"]["max_search_results"] == 100  # type: ignore
     assert toml["misc"]["version"] == "2.2.1"  # type: ignore
-    os.remove("tests/test_config_old2.toml")
 
 
 def test_sample_config_data_properties(sample_config_data):

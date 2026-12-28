@@ -383,6 +383,7 @@ class Track(Media):
 
         Raises:
             NonStreamableError: When the downloaded file fails the integrity check.
+                Also when a failed conversion leaves no file behind.
             Exception: Propagated from :func:`tag_file` on tagging failure. A
                 conversion failure is logged and does not raise: the original
                 file is kept and the track recorded as downloaded.
@@ -423,6 +424,11 @@ class Track(Media):
                     type(e).__name__,
                     e,
                 )
+                if not await asyncio.to_thread(os.path.isfile, self.download_path):
+                    # rip() records the failure.
+                    raise NonStreamableError(
+                        f"No file left after converting '{self.meta.title}'"
+                    ) from e
 
         self.db.set_downloaded(self.meta.info.id)
 
@@ -689,21 +695,27 @@ class PendingSingle(Pending):
             self.db.set_failed(self.client.source, "track", self.id)
             return None
 
-        parent = config.downloads.folder
-        if config.filepaths.add_singles_to_folder:
-            folder = self._format_folder(album)
-        else:
-            folder = parent
+        try:
+            parent = config.downloads.folder
+            if config.filepaths.add_singles_to_folder:
+                folder = self._format_folder(album)
+            else:
+                folder = parent
 
-        os.makedirs(folder, exist_ok=True)
+            os.makedirs(folder, exist_ok=True)
 
-        embedded_cover_path = await download_embed_cover(
-            self.client.session,
-            folder,
-            album.covers,
-            self.config.session.artwork,
-            for_playlist=False,
-        )
+            embedded_cover_path = await download_embed_cover(
+                self.client.session,
+                folder,
+                album.covers,
+                self.config.session.artwork,
+                for_playlist=False,
+            )
+        except Exception as e:
+            logger.error(f"Error preparing the folder of track {self.id}: {e}")
+            self.db.set_failed(self.client.source, "track", self.id)
+            return None
+
         return Track(
             meta,
             downloadable,

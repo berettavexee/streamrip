@@ -138,6 +138,7 @@ class TestApplyFilters:
         f.extras = extras
         f.features = features
         f.non_studio_albums = non_studio_albums
+        f.non_albums = False
         f.non_remaster = non_remaster
         return f
 

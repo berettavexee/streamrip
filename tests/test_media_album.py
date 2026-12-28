@@ -395,3 +395,23 @@ async def test_album_rip_calls_lifecycle():
     mock_pre.assert_awaited_once()
     mock_dl.assert_awaited_once()
     mock_post.assert_awaited_once()
+
+
+@pytest.mark.parametrize("error", [NonStreamableError("geo"), OSError("network")])
+async def test_an_album_that_does_not_resolve_is_recorded(error):
+    """None of its tracks is known yet, so nothing else could be repaired."""
+    pa = _pending_album()
+    pa.client.get_metadata = AsyncMock(side_effect=error)
+    try:
+        assert await pa.resolve() is None
+    except OSError:
+        pass
+    pa.db.set_failed.assert_called_once_with("deezer", "album", "42")
+
+
+async def test_an_album_that_resolves_clears_its_failure():
+    pa = _pending_album()
+    with patch.object(PendingAlbum, "_resolve", new=AsyncMock(return_value="album")):
+        assert await pa.resolve() == "album"
+    pa.db.clear_failed.assert_called_once_with("deezer", "album", "42")
+    pa.db.set_failed.assert_not_called()

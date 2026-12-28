@@ -68,6 +68,10 @@ class Main:
         else:
             failed_downloads_db = db.Dummy()
 
+        if self.config.session.cli.dry_run:
+            downloads_db = db.ReadOnly(downloads_db)
+            failed_downloads_db = db.ReadOnly(failed_downloads_db)
+
         self.database = db.Database(downloads_db, failed_downloads_db)
 
     async def add(self, url: str):

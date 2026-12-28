@@ -7,7 +7,6 @@ import os
 import shutil
 import subprocess
 import uuid
-from tempfile import gettempdir
 from typing import Final, Optional
 
 from .exceptions import ConversionError
@@ -81,13 +80,7 @@ class Converter:
 
         self.filename = filename
         self.final_fn = f"{os.path.splitext(filename)[0]}.{self.container}"
-        # Unique per conversion: tracks of different albums often share a file
-        # name ("01. Intro.flac"), and concurrent conversions would otherwise
-        # write the same temp file and swap their audio.
-        self.tempfile = os.path.join(
-            gettempdir(),
-            f"__streamrip_{uuid.uuid4().hex}_{os.path.basename(self.final_fn)}",
-        )
+        self.tempfile = self._temporary_path()
         self.remove_source = remove_source
         self.sampling_rate = sampling_rate
         self.bit_depth = bit_depth
@@ -103,6 +96,50 @@ class Converter:
 
         logger.debug("FFmpeg codec extra argument: %s", self.ffmpeg_arg)
 
+    def _temporary_path(self) -> str:
+        """Return a unique temporary path next to :attr:`final_fn`.
+
+        It is in the destination folder so that publishing the result is a
+        rename: from another filesystem (``/tmp``), it would be a copy, which
+        can fail halfway on a full disk. The name does not repeat the title,
+        which may already be as long as the filesystem allows.
+
+        Returns:
+            A hidden path with the container's extension, which is what tells
+            ffmpeg the output format.
+        """
+        return os.path.join(
+            os.path.dirname(self.final_fn),
+            f".streamrip-{uuid.uuid4().hex}.{self.container}",
+        )
+
+    def _publish(self) -> None:
+        """Move the finished conversion into place, then drop the source.
+
+        The source is only removed once the converted file has its final name,
+        so a failure at any point leaves at least one complete file.
+
+        Raises:
+            OSError: When the converted file cannot be moved into place. The
+                source is then untouched and the temporary removed.
+        """
+        try:
+            os.replace(self.tempfile, self.final_fn)
+        except OSError:
+            _remove_file_if_exists(self.tempfile)
+            raise
+        logger.debug("Moved: %s -> %s", self.tempfile, self.final_fn)
+
+        # Same container (FLAC resampled to FLAC): the source has just been
+        # replaced, and removing it would remove the result.
+        if (
+            self.remove_source
+            and os.path.exists(self.filename)
+            and not os.path.samefile(self.filename, self.final_fn)
+        ):
+            os.remove(self.filename)
+            logger.debug("Source removed: %s", self.filename)
+
     async def convert(self, custom_fn: Optional[str] = None):
         """Convert the file.
 
@@ -112,6 +149,7 @@ class Converter:
         """
         if custom_fn:
             self.final_fn = custom_fn
+            self.tempfile = self._temporary_path()
 
         # Read cover art from the source before FFmpeg runs and before any
         # potential source deletion, so it's available for post-conversion
@@ -142,12 +180,7 @@ class Converter:
         if process.returncode == 0 and await asyncio.to_thread(
             os.path.isfile, self.tempfile
         ):
-            if self.remove_source:
-                os.remove(self.filename)
-                logger.debug("Source removed: %s", self.filename)
-
-            shutil.move(self.tempfile, self.final_fn)
-            logger.debug("Moved: %s -> %s", self.tempfile, self.final_fn)
+            await asyncio.to_thread(self._publish)
 
             if cover_data is not None:
                 await asyncio.to_thread(self._embed_cover_art, *cover_data)

@@ -6,6 +6,7 @@ import logging
 import os
 import tempfile
 from dataclasses import dataclass, fields
+from io import FileIO
 from pathlib import Path
 
 import click
@@ -27,6 +28,28 @@ CURRENT_CONFIG_VERSION = "2.2.1"
 
 class OutdatedConfigError(Exception):
     pass
+
+
+class NewerConfigError(Exception):
+    """The config was written by a more recent version of streamrip."""
+
+
+def _is_newer_version(version: object, reference: str) -> bool:
+    """Compare two dotted config versions.
+
+    Args:
+        version: The version read from a config file.
+        reference: The version to compare it with.
+
+    Returns:
+        True when ``version`` is strictly newer. False when it cannot be read
+        as a version: such a file is treated as outdated, and backed up.
+    """
+    try:
+        found = tuple(int(part) for part in str(version).split("."))
+    except ValueError:
+        return False
+    return found > tuple(int(part) for part in reference.split("."))
 
 
 @dataclass(slots=True)
@@ -276,6 +299,12 @@ class ConfigData:
         # TODO: handle the mistake where Windows people forget to escape backslash
         toml = parse(toml_str)
         if (v := toml["misc"]["version"]) != CURRENT_CONFIG_VERSION:  # type: ignore
+            if _is_newer_version(v, CURRENT_CONFIG_VERSION):
+                raise NewerConfigError(
+                    f"This config is in version {v}, but this streamrip only "
+                    f"knows version {CURRENT_CONFIG_VERSION}. Update streamrip, "
+                    "or use another file with --config-path."
+                )
             raise OutdatedConfigError(
                 f"Need to update config from {v} to {CURRENT_CONFIG_VERSION}",
             )
@@ -388,23 +417,59 @@ class Config:
         _write_config(self.path, self.file.toml)
 
     @staticmethod
-    def _update_file(old_path: str, new_path: str):
-        """Updates the current config based on a newer config `new_toml`."""
+    def _update_file(old_path: str, new_path: str) -> str | None:
+        """Migrate a config file to the version of a template.
+
+        The values of the keys they share are kept; the others take the
+        template's defaults. The old file is backed up first.
+
+        Args:
+            old_path: The config to migrate, rewritten in place.
+            new_path: The template to migrate it to.
+
+        Returns:
+            The path of the backup, or ``None`` when it could not be written.
+
+        Raises:
+            NewerConfigError: When the config is newer than the template. It is
+                left untouched.
+        """
         with open(new_path) as new_conf:
             new_toml = parse(new_conf.read())
 
         toml_set_user_defaults(new_toml)
 
         with open(old_path) as old_conf:
-            old_toml = parse(old_conf.read())
+            old_contents = old_conf.read()
+        old_toml = parse(old_contents)
 
+        old_version = _nested_get(old_toml, "misc", "version")
+        new_version = str(new_toml["misc"]["version"])  # type: ignore[index]
+        if _is_newer_version(old_version, new_version):
+            raise NewerConfigError(
+                f"Not migrating a config from {old_version} back to {new_version}"
+            )
+
+        backup = _backup_config(old_path, old_contents, old_version)
         update_config(old_toml, new_toml)  # type: ignore[arg-type]
 
         _write_config(old_path, new_toml)
+        return backup
 
     @classmethod
-    def update_file(cls, path: str):
-        cls._update_file(path, BLANK_CONFIG_PATH)
+    def update_file(cls, path: str) -> str | None:
+        """Migrate a config file to the current version.
+
+        Args:
+            path: The config to migrate.
+
+        Returns:
+            The path of the backup, or ``None`` when it could not be written.
+
+        Raises:
+            NewerConfigError: When the config is newer than this version.
+        """
+        return cls._update_file(path, BLANK_CONFIG_PATH)
 
     @classmethod
     def defaults(cls):
@@ -430,6 +495,35 @@ def _is_user_config(path: str) -> bool:
     return os.name == "posix" and not (
         os.path.exists(path) and os.path.samefile(path, BLANK_CONFIG_PATH)
     )
+
+
+def _backup_config(path: str, contents: str, version: object) -> str | None:
+    """Save a config's contents next to it before a migration.
+
+    Args:
+        path: The config file about to be migrated.
+        contents: Its current contents.
+        version: Its version, which goes into the backup's name.
+
+    Returns:
+        The path of the backup (owner-only, like the config: it holds the same
+        credentials), or ``None`` when it could not be written. That does not
+        stop the migration, or a config in a read-only folder would be unusable.
+    """
+    label = "".join(c if c.isalnum() or c in ".-" else "_" for c in str(version))
+    backup = f"{path}.v{label}.bak"
+    try:
+        fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            if os.name == "posix":
+                os.fchmod(f.fileno(), 0o600)
+            f.write(contents)
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        logger.warning("Could not back up the config to %s: %s", backup, e)
+        return None
+    return backup
 
 
 def _write_config(path: str, toml: TOMLDocument) -> None:
@@ -478,14 +572,44 @@ def _write_config_in_place(path: str, contents: str) -> None:
     """Rewrite a config file that cannot be replaced.
 
     An existing file is chmodded before it is truncated, so its old contents
-    are not exposed in between.
+    are not exposed in between. When the write fails or is interrupted, the old
+    contents are put back.
+
+    Args:
+        path: The config file to rewrite.
+        contents: Its new contents.
+
+    Raises:
+        OSError: When the file cannot be written.
     """
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
-    with os.fdopen(fd, "w") as f:
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "rb+", buffering=0) as f:
         if _is_user_config(path):
             os.fchmod(f.fileno(), 0o600)
-        f.truncate(0)
-        f.write(contents)
+        old = f.read()
+        try:
+            _overwrite(f, contents.encode("utf-8"))
+        except BaseException:
+            _overwrite(f, old)
+            raise
+
+
+def _overwrite(file: FileIO, data: bytes) -> None:
+    """Replace the contents of an open, unbuffered file.
+
+    Args:
+        file: The file, open for reading and writing.
+        data: Its new contents.
+
+    Raises:
+        OSError: When the data cannot be written in full.
+    """
+    file.seek(0)
+    file.truncate(0)
+    view = memoryview(data)
+    while view:
+        view = view[file.write(view) :]
+    os.fsync(file.fileno())
 
 
 def set_user_defaults(path: str, /):

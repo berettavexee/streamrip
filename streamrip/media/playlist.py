@@ -109,13 +109,18 @@ class PendingPlaylistTrack(Pending):
             # track again. (Fix from Stensel8/streamrip, review of #36.)
             meta.info.id = self.id
         else:
-            embedded_cover_path = await download_embed_cover(
-                self.client.session,
-                self.folder,
-                album.covers,
-                self.config.session.artwork,
-                for_playlist=True,
-            )
+            try:
+                embedded_cover_path = await download_embed_cover(
+                    self.client.session,
+                    self.folder,
+                    album.covers,
+                    self.config.session.artwork,
+                    for_playlist=True,
+                )
+            except Exception as e:
+                logger.error(f"Error fetching the cover of track {self.id}: {e}")
+                self.db.set_failed(self.client.source, "track", self.id)
+                return None
 
         c = self.config.session.metadata
         if c.renumber_playlist_tracks:

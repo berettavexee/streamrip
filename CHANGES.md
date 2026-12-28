@@ -25,6 +25,16 @@ The main evolutions focus on Deezer and the following areas:
 - Network, metadata and tagging errors now record the track as failed, so `rip repair` can retry it; a failing size request no longer cancels the download.
 - One album failing no longer abandons the rest of an artist's or label's discography.
 
+## Data safety
+
+- A conversion that cannot be moved into place (full disk, permissions) no longer loses the track: the original is removed only once the converted file is there. The temporary file is now in the destination folder instead of `/tmp`, and a track left without any file is recorded as failed.
+- A config written by a newer version is left untouched instead of being rewritten with this version's settings. An older one is saved as `config.toml.v<version>.bak` before it is migrated.
+- A partial download is resumed only when the server identifies the file (strong `ETag` or `Last-Modified`): two versions of the same size could be spliced together.
+- `rip repair` no longer retries tracks that have succeeded since, keeps the record of earlier successes when a retry fails or is interrupted, and refuses `--no-db` instead of altering the databases. Albums that cannot be resolved are recorded too, so it can retry them.
+- Dry runs no longer write to the databases.
+- The `non_albums` discography filter now removes EPs and singles; it was read but never applied.
+- Cancelling one Deezer request no longer cancels the others waiting for the same data.
+
 ## Tidal and robustness
 
 - Tidal hi-res tracks (quality 3, DASH) are downloaded in full. Only the first segment used to be fetched, without the initialization segment. They need FFmpeg; without it, the track is downloaded in CD quality.

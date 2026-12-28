@@ -17,7 +17,13 @@ from rich.prompt import Confirm
 from rich.traceback import install
 
 from .. import __version__, db
-from ..config import DEFAULT_CONFIG_PATH, Config, OutdatedConfigError, set_user_defaults
+from ..config import (
+    DEFAULT_CONFIG_PATH,
+    Config,
+    NewerConfigError,
+    OutdatedConfigError,
+    set_user_defaults,
+)
 from ..console import console
 from ..qobuz_backfill import BackfillError, build_backfill_plan, execute_plan
 from ..utils.csv_input import CsvParseError
@@ -216,8 +222,15 @@ def rip(
     except OutdatedConfigError as e:
         console.print(e)
         console.print("Auto-updating config file...")
-        Config.update_file(config_path)
+        backup = Config.update_file(config_path)
+        if backup is not None:
+            console.print(f"Previous config saved to [bold cyan]{backup}[/bold cyan]")
         c = Config(config_path)
+    except NewerConfigError as e:
+        # Not the generic message below: resetting would lose the config.
+        console.print(f"[red]{e}[/red]")
+        ctx.obj["config"] = None
+        return
     except Exception as e:
         console.print(
             f"Error loading config from [bold cyan]{config_path}[/bold cyan]: {e}\n"
@@ -710,6 +723,12 @@ async def repair(ctx, yes, flat):
     if ctx.obj["config"] is None:
         return
 
+    if not ctx.obj["config"].session.database.downloads_enabled:
+        raise click.UsageError(
+            "repair needs the downloads database to know which items succeed. "
+            "Run it without --no-db, and with downloads_enabled = true in the config."
+        )
+
     with ctx.obj["config"] as cfg:
         cfg: Config
         # A repaired track is almost always one track missing from an album
@@ -718,6 +737,9 @@ async def repair(ctx, yes, flat):
         # copy is touched; config.toml is left alone.
         if not flat:
             cfg.session.filepaths.add_singles_to_folder = True
+
+        # Without it, Main would neither clear nor record failures.
+        cfg.session.database.failed_downloads_enabled = True
 
         failed_db = db.Failed(cfg.session.database.failed_downloads_path)
         downloads_db = db.Downloads(cfg.session.database.downloads_path)
@@ -732,29 +754,41 @@ async def repair(ctx, yes, flat):
             console.print("[green]Repair aborted")
             return
 
-        # An item should never be in both tables, but older versions could mark
-        # one downloaded even after it failed. Clear that stale state, or
-        # resolve() would skip the retry as already-downloaded.
-        for _source, _media_type, item_id in failed_items:
-            downloads_db.remove(id=item_id)
-
-        async with Main(cfg) as main:
-            await main.add_all_by_id(failed_items)
-            await main.resolve()
-            await main.rip()
-
-        # Nothing in the pipeline clears the failed table, so success cannot be
-        # detected by diffing it. Rely instead on the invariant Track upholds:
-        # set_downloaded() is only reached through postprocess(), which a failed
-        # download never reaches. An item in the downloads table now is one that
-        # just succeeded.
-        repaired = [
+        # An item can be in both tables: older versions marked one downloaded
+        # even after it failed, and did not clear the failure of one that
+        # succeeded later. Unmark it, or resolve() would skip the retry.
+        marked = [
             item_id
             for _, _, item_id in failed_items
             if downloads_db.contains(id=item_id)
         ]
-        for item_id in repaired:
-            failed_db.remove(id=item_id)
+        for item_id in marked:
+            downloads_db.remove(id=item_id)
+
+        try:
+            async with Main(cfg) as main:
+                await main.add_all_by_id(failed_items)
+                await main.resolve()
+                await main.rip()
+        finally:
+            # A track is repaired once it is in the downloads table:
+            # set_downloaded() is only reached through postprocess(), which a
+            # failed download never reaches. An album never gets there; its
+            # failure is cleared when it resolves, and its tracks then record
+            # their own.
+            repaired = [
+                item_id
+                for _, _, item_id in failed_items
+                if downloads_db.contains(id=item_id)
+                or not failed_db.contains(id=item_id)
+            ]
+            for item_id in repaired:
+                failed_db.remove(id=item_id)
+            # The file of an item that failed again may well be there from an
+            # earlier success: leave the table as it was.
+            for item_id in marked:
+                if item_id not in repaired:
+                    downloads_db.add((item_id,))
 
         console.print(f"[green]Repaired {len(repaired)}/{len(failed_items)} item(s).")
         if len(repaired) < len(failed_items):

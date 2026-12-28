@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import logging
 import re
 from collections.abc import ItemsView
@@ -76,7 +77,8 @@ class _TaskCache(Generic[K, V]):
 
     Concurrent awaiters on the same key share a single Task; the result is
     stored and returned immediately on all subsequent calls. A failed task is
-    evicted so it can be retried.
+    evicted so it can be retried. Cancelling one awaiter leaves the task running
+    for the others.
     """
 
     def __init__(self) -> None:
@@ -104,15 +106,26 @@ class _TaskCache(Generic[K, V]):
         if key in self._results:
             return self._results[key]
         if key not in self._tasks:
-            self._tasks[key] = asyncio.create_task(factory())
-        try:
-            result = await self._tasks[key]
-            self._results[key] = result
-            self._tasks.pop(key, None)
-            return result
-        except BaseException:
-            self._tasks.pop(key, None)
-            raise
+            task = asyncio.create_task(factory())
+            self._tasks[key] = task
+            # Registered before any awaiter, so it runs before they wake up.
+            task.add_done_callback(functools.partial(self._settle, key))
+        # Awaiting the task directly would cancel it, for every awaiter, as
+        # soon as one of them is cancelled.
+        return await asyncio.shield(self._tasks[key])
+
+    def _settle(self, key: K, task: asyncio.Task[V]) -> None:
+        """Store a finished task's result, or evict it when it failed.
+
+        Args:
+            key: Cache key the task was created for.
+            task: The finished task.
+        """
+        self._tasks.pop(key, None)
+        # exception() also marks the error as retrieved: every awaiter may have
+        # been cancelled in the meantime.
+        if not task.cancelled() and task.exception() is None:
+            self._results[key] = task.result()
 
     def set(self, key: K, value: V) -> None:
         """Store a value directly, bypassing the task machinery."""

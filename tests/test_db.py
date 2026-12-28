@@ -225,3 +225,34 @@ class TestDatabase:
         rows = database.get_failed_downloads()
         assert len(rows) == 1
         assert rows[0] == ("deezer", "track", "bad-id")
+
+
+def _database(folder: str) -> db.Database:
+    return db.Database(
+        db.Downloads(os.path.join(folder, "downloads.db")),
+        db.Failed(os.path.join(folder, "failed.db")),
+    )
+
+
+def test_a_success_clears_the_earlier_failure(tmp_path_str):
+    database = _database(tmp_path_str)
+    database.set_failed("deezer", "track", "1")
+    database.set_failed("deezer", "album", "2")
+    database.set_downloaded("1")
+    database.set_downloaded("2")  # a track that shares the album's id
+    assert database.get_failed_downloads() == [("deezer", "album", "2")]
+
+
+def test_read_only_tables_are_read_but_never_written(tmp_path_str):
+    real = _database(tmp_path_str)
+    real.set_downloaded("1")
+    real.set_failed("deezer", "track", "2")
+    dry = db.Database(db.ReadOnly(real.downloads), db.ReadOnly(real.failed))
+
+    dry.set_downloaded("2")
+    dry.set_failed("deezer", "track", "3")
+    dry.clear_failed("deezer", "track", "2")
+
+    assert dry.downloaded("1")
+    assert not real.downloaded("2")
+    assert dry.get_failed_downloads() == [("deezer", "track", "2")]
