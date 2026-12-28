@@ -28,8 +28,6 @@ _.reset                 # unused method — testé (streamrip/db.py:187)
 _.get_failed_downloads  # unused method — testé (streamrip/db.py:254)
 _.defaults              # unused method — Config.defaults() (streamrip/config.py:313, 398)
 __init__                # unused function (streamrip/config.py:362)
-get_soundcloud_id       # unused function (streamrip/metadata/playlist.py:15)
-parse_soundcloud_id     # unused function (streamrip/metadata/playlist.py:38)
 
 # ── Commandes CLI click (enregistrées par décorateur) ────────────────────────
 config_open             # unused function (streamrip/rip/cli.py:345)

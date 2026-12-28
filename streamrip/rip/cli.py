@@ -289,7 +289,6 @@ def rip(
         c.session.qobuz.quality = quality
         c.session.tidal.quality = quality
         c.session.deezer.quality = quality
-        c.session.soundcloud.quality = quality
 
     if codec is not None:
         c.session.conversion.enabled = True
@@ -341,10 +340,6 @@ async def url(ctx, urls):
     Tidal:
       https://tidal.com/browse/album/...
       https://tidal.com/browse/track/...
-
-    \b
-    SoundCloud:
-      https://soundcloud.com/artist/track
     """
     async with _download_session(ctx, _config(ctx), check_updates=True) as main:
         await main.add_all(urls)

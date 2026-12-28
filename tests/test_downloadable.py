@@ -12,36 +12,11 @@ import pytest
 from streamrip.client.downloadable import (
     BasicDownloadable,
     DeezerDownloadable,
-    SoundcloudDownloadable,
     TidalDownloadable,
     discard_partial_file,
     fast_async_download,
-    generate_temp_path,
 )
 from streamrip.exceptions import NonStreamableError
-
-# ── generate_temp_path ───────────────────────────────────────────────────────
-
-
-class TestGenerateTempPath:
-    def test_returns_string(self):
-        path = generate_temp_path("https://example.com/track.mp3")
-        assert isinstance(path, str)
-
-    def test_contains_streamrip_prefix(self):
-        path = generate_temp_path("https://example.com/track.mp3")
-        assert "__streamrip_" in path
-
-    def test_ends_with_download_extension(self):
-        path = generate_temp_path("https://example.com/track.mp3")
-        assert path.endswith(".download")
-
-    def test_different_urls_give_different_paths(self):
-        p1 = generate_temp_path("https://example.com/a.mp3")
-        p2 = generate_temp_path("https://example.com/b.mp3")
-        # hash part differs
-        assert p1 != p2
-
 
 # ── BasicDownloadable ────────────────────────────────────────────────────────
 
@@ -457,41 +432,6 @@ class TestTidalDownloadable:
             MagicMock(), "https://tidal.com/t.flac", "FLAC", None, None
         )
         assert d.enc_key is None
-
-
-# ── SoundcloudDownloadable ───────────────────────────────────────────────────
-
-
-class TestSoundcloudDownloadable:
-    def test_mp3_type(self):
-        d = SoundcloudDownloadable(
-            MagicMock(), {"type": "mp3", "url": "https://sc.com/t.mp3"}
-        )
-        assert d.extension == "mp3"
-        assert d.file_type == "mp3"
-
-    def test_original_type_gives_flac(self):
-        d = SoundcloudDownloadable(
-            MagicMock(), {"type": "original", "url": "https://sc.com/t.flac"}
-        )
-        assert d.extension == "flac"
-
-    def test_invalid_type_raises(self):
-        with pytest.raises(Exception, match="Invalid file type"):
-            SoundcloudDownloadable(
-                MagicMock(), {"type": "wav", "url": "https://sc.com/t.wav"}
-            )
-
-    def test_source_is_soundcloud(self):
-        d = SoundcloudDownloadable(
-            MagicMock(), {"type": "mp3", "url": "https://sc.com/t.mp3"}
-        )
-        assert d.source == "soundcloud"
-
-    def test_url_stored(self):
-        url = "https://sc.com/track.mp3"
-        d = SoundcloudDownloadable(MagicMock(), {"type": "mp3", "url": url})
-        assert d.url == url
 
 
 async def test_download_accepts_a_response_with_many_headers(tmp_path):

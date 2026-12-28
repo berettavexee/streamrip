@@ -53,18 +53,6 @@ class TestCoversFromDeezer:
         assert c._covers[3] == ("thumbnail", "http://small.jpg", None)
 
 
-class TestCoversFromSoundcloud:
-    def test_from_soundcloud_artwork_url(self):
-        resp = {"artwork_url": "http://sc.com/large.jpg", "user": {}}
-        c = Covers.from_soundcloud(resp)
-        assert c.largest()[1] == "http://sc.com/t500x500.jpg"
-
-    def test_from_soundcloud_fallback_avatar(self):
-        resp = {"artwork_url": None, "user": {"avatar_url": "http://sc.com/large.jpg"}}
-        c = Covers.from_soundcloud(resp)
-        assert c.largest()[1] == "http://sc.com/t500x500.jpg"
-
-
 class TestCoversFromTidal:
     def test_from_tidal(self):
         uuid = "12345678-1234-1234-1234-123456789012"

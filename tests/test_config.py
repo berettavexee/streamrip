@@ -21,7 +21,6 @@ from streamrip.config import (
     MiscConfig,
     QobuzConfig,
     QobuzDiscographyFilterConfig,
-    SoundcloudConfig,
     TidalConfig,
     _get_dict_keys_r,
     _nested_set,
@@ -138,7 +137,8 @@ def test_config_file_update(tmp_path):
     assert toml["cli"]["text_output"] is True  # type: ignore
     assert toml["cli"]["progress_bars"] is True  # type: ignore
     assert toml["cli"]["max_search_results"] == 100  # type: ignore
-    assert toml["misc"]["version"] == "2.2.1"  # type: ignore
+    assert toml["misc"]["version"] == "2.3.0"  # type: ignore
+    assert "soundcloud" not in toml  # no longer supported
 
 
 def test_sample_config_data_properties(sample_config_data):
@@ -188,11 +188,6 @@ def test_sample_config_data_fields(sample_config_data):
             quality=2,
             lower_quality_if_not_available=True,
             fetch_lyrics=True,
-        ),
-        soundcloud=SoundcloudConfig(
-            client_id="clientid",
-            app_version="appversion",
-            quality=0,
         ),
         lastfm=LastFmConfig(source="qobuz", fallback_source=""),
         filepaths=FilepathsConfig(
@@ -247,7 +242,6 @@ def test_sample_config_data_fields(sample_config_data):
     assert sample_config_data.qobuz == test_config.qobuz
     assert sample_config_data.tidal == test_config.tidal
     assert sample_config_data.deezer == test_config.deezer
-    assert sample_config_data.soundcloud == test_config.soundcloud
     assert sample_config_data.lastfm == test_config.lastfm
     assert sample_config_data.artwork == test_config.artwork
     assert sample_config_data.filepaths == test_config.filepaths

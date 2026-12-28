@@ -597,6 +597,32 @@ def test_every_command_explains_a_certificate_error(
     assert "SSL Certificate" in console.print.call_args.args[0]
 
 
+async def test_the_failures_of_a_removed_service_do_not_block_the_others(config):
+    """`rip repair` retries what older versions recorded, SoundCloud included."""
+    main = Main(config)
+    main.get_logged_in_client = AsyncMock(return_value=_client())
+
+    await main.add_all_by_id([("soundcloud", "track", "1"), ("deezer", "track", "2")])
+
+    assert [p.id for p in main.pending] == ["2"]
+    main.get_logged_in_client.assert_awaited_once_with("deezer")
+    assert main.failures == 1
+
+
+@pytest.mark.usefixtures("_quiet")
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        (cli.id, ["soundcloud", "track", "1"]),
+        (cli.search, ["soundcloud", "track", "x"]),
+    ],
+)
+def test_an_unknown_service_is_explained(config, command, args):
+    result = CliRunner().invoke(command, args, obj={"config": config})
+    assert result.exit_code == 2
+    assert "soundcloud is not supported. Choose one of: qobuz" in result.output
+
+
 @pytest.mark.usefixtures("_quiet")
 @pytest.mark.parametrize("latest", ["999.0.0", "0.0.1"])
 def test_an_update_is_announced_even_when_an_item_fails(config, monkeypatch, latest):

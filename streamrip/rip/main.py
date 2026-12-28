@@ -3,8 +3,10 @@ import logging
 import platform
 import time
 
+import click
+
 from .. import db
-from ..client import Client, DeezerClient, QobuzClient, SoundcloudClient, TidalClient
+from ..client import Client, DeezerClient, QobuzClient, TidalClient
 from ..config import Config
 from ..console import console
 from ..media import (
@@ -18,7 +20,7 @@ from ..media import (
 from ..media.destinations import DestinationAllocator
 from ..media.media import DownloadStats, resolve_pending
 from ..progress import clear_progress
-from .parse_url import URL, _pending_from_type, parse_url
+from .parse_url import URL, _pending_from_type, explain_unsupported, parse_url
 from .prompter import get_prompter
 
 logger = logging.getLogger("streamrip")
@@ -48,7 +50,6 @@ class Main:
             "qobuz": QobuzClient(config),
             "tidal": TidalClient(config),
             "deezer": DeezerClient(config),
-            "soundcloud": SoundcloudClient(config),
         }
 
         self.database: db.Database
@@ -82,9 +83,7 @@ class Main:
         """
         parsed = parse_url(url)
         if parsed is None:
-            self.database.record_error("", "url", url)
-            logger.warning("Unrecognised URL, skipping: %s", url)
-            console.print(f"[red]Unrecognised URL, skipping: [cyan]{url}[/cyan][/red]")
+            self._skip_url(url)
             return
 
         client = await self.get_logged_in_client(parsed.source)
@@ -98,15 +97,42 @@ class Main:
         self.pending.append(pending)
         logger.debug("Added url=%s", url)
 
+    def _skip_url(self, url: str) -> None:
+        """Report a URL that no service handles, and count it as a failure.
+
+        Args:
+            url: The URL.
+        """
+        reason = explain_unsupported(url)
+        self.database.record_error("", "url", url)
+        logger.warning("%s, skipping: %s", reason, url)
+        console.print(f"[red]{reason}, skipping: [cyan]{url}[/cyan][/red]")
+
     async def add_by_id(self, source: str, media_type: str, id: str):
         client = await self.get_logged_in_client(source)
         self._add_by_id_client(client, media_type, id)
 
     async def add_all_by_id(self, info: list[tuple[str, str, str]]):
+        """Add items by id, leaving out those of an unknown service.
+
+        The failures to repair can come from a service that is no longer
+        supported: they must not keep the others from being retried.
+
+        Args:
+            info: ``(source, media_type, id)`` tuples.
+        """
         sources = set(s for s, _, _ in info)
-        clients = {s: await self.get_logged_in_client(s) for s in sources}
+        clients = {
+            s: await self.get_logged_in_client(s) for s in sources if s in self.clients
+        }
         for source, media_type, id in info:
-            self._add_by_id_client(clients[source], media_type, id)
+            if source in clients:
+                self._add_by_id_client(clients[source], media_type, id)
+            else:
+                self.database.record_error(source, media_type, id)
+                console.print(
+                    f"[red]{source} is not supported, skipping {media_type} {id}[/red]"
+                )
 
     def _add_by_id_client(self, client: Client, media_type: str, id: str):
         self.pending.append(
@@ -119,11 +145,7 @@ class Main:
         for url in urls:
             p = parse_url(url)
             if p is None:
-                self.database.record_error("", "url", url)
-                logger.warning("Unrecognised URL, skipping: %s", url)
-                console.print(
-                    f"[red]Unrecognised URL, skipping: [cyan]{url}[/cyan][/red]"
-                )
+                self._skip_url(url)
             else:
                 url_pairs.append((url, p))
 
@@ -166,8 +188,8 @@ class Main:
         """Return a functioning client instance for `source`."""
         client = self.clients.get(source)
         if client is None:
-            raise Exception(
-                f"No client named {source} available. Only have {self.clients.keys()}",
+            raise click.UsageError(
+                f"{source} is not supported. Choose one of: {', '.join(self.clients)}"
             )
         if client.logged_in:
             return client

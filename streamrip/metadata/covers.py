@@ -9,8 +9,8 @@ class Covers:
     ``(size_name, url, local_path)`` where *url* and *local_path* are ``None``
     until populated.
 
-    Class methods :meth:`from_qobuz`, :meth:`from_deezer`,
-    :meth:`from_soundcloud`, and :meth:`from_tidal` parse service-specific API
+    Class methods :meth:`from_qobuz`, :meth:`from_deezer`
+    and :meth:`from_tidal` parse service-specific API
     responses into a normalised :class:`Covers` instance.
     """
 
@@ -155,27 +155,6 @@ class Covers:
         c.set_cover_url("large", resp["cover_big"])
         c.set_cover_url("small", resp["cover_medium"])
         c.set_cover_url("thumbnail", resp["cover_small"])
-        return c
-
-    @classmethod
-    def from_soundcloud(cls, resp: dict) -> "Covers":
-        """Parse a SoundCloud track API response into a :class:`Covers`.
-
-        Uses ``artwork_url`` when available and falls back to the user's
-        avatar URL.  Requests the 500x500 variant of the image.
-
-        Args:
-            resp: Raw SoundCloud API response dict.
-
-        Returns:
-            A :class:`Covers` with only the ``"large"`` size populated.
-        """
-        c = cls()
-        cover_url = (resp["artwork_url"] or resp["user"].get("avatar_url")).replace(
-            "large",
-            "t500x500",
-        )
-        c.set_cover_url("large", cover_url)
         return c
 
     @classmethod

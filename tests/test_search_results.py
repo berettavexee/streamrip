@@ -479,13 +479,6 @@ def test_from_pages_qobuz_album():
     assert isinstance(sr.results[0], AlbumSummary)
 
 
-def test_from_pages_soundcloud_artist():
-    pages = [{"collection": [_ARTIST_ITEM]}]
-    sr = SearchResults.from_pages("soundcloud", "artist", pages)
-    assert len(sr.results) == 1
-    assert isinstance(sr.results[0], ArtistSummary)
-
-
 def test_from_pages_tidal_playlist():
     pages = [{"items": [_PLAYLIST_ITEM]}]
     sr = SearchResults.from_pages("tidal", "playlist", pages)

@@ -53,7 +53,6 @@ The main evolutions focus on Deezer and the following areas:
 - Long titles leave room for the extension and the temporary suffixes, and each folder name is limited to 255 bytes. Long Japanese, Chinese or Korean titles used to fail.
 - `rip file`, `search`, `id`, `lastfm` and `database browse` stop cleanly when the config cannot be read.
 - Every command that logs in explains what to do about an SSL certificate error. Only `rip url` and `rip file` did; the others ended in a traceback.
-- A SoundCloud stream without segments is reported as an error instead of recursing until Python gives up.
 - Booklets and Qobuz sidecars follow the user's umask instead of being private, and booklets can be saved on filesystems without hard links (exFAT).
 - The config is written to a temporary file that then replaces it, so an interrupted write no longer corrupts it.
 
@@ -129,12 +128,10 @@ The main evolutions focus on Deezer and the following areas:
 - When Qobuz rotates its app secret, a stale `app_id`/secrets pair (pinned or cached in the config) is refetched from the web player bundle, saved, and the login retried once instead of failing. From Stensel8/streamrip (László Károlyi). Not verified against the live API.
 - **Fix Qobuz credentials leaking into logs and error messages.** The login params — password or `user_auth_token` — were logged at DEBUG along with the login response (a fresh token, the account's e-mail), and interpolated into the `AuthenticationError`/`InvalidAppIdError` shown on screen. Every API request's params were logged too, and the `track/getFileUrl` signature preimage, which ends with the app secret in clear text. An HTML error page from Qobuz's edge made aiohttp raise an error quoting the full URL — the password is a query parameter on `user/login`. Credentials are now masked in every log line, errors name the login method instead of the params, `InvalidAppSecretError` gives a count instead of the secrets, and a non-JSON answer is reported by its status. A login answering anything but 200/400/401 raises a clear `AuthenticationError` instead of a `KeyError` on the missing user. From Stensel8/streamrip (`b3b72d9`, `5b8eaf6`), reworked onto this code.
 
-## SoundCloud
+## Removed services
 
-- Replace `assert url is not None` with a graceful `NON_STREAMABLE` return when no HLS stream is found for a track
-- Replace all remaining `assert status == 200` guards in `search`, `resolve_url`, `_get_track`, `_get_playlist`, and `get_downloadable` with `NonStreamableError` exceptions
-- The client id is found by scanning every script bundle of soundcloud.com (yt-dlp's approach) rather than one script tag of an exact shape, which broke upstream ([#1038](https://github.com/nathom/streamrip/issues/1038)); `app_version` is optional. Progressive MP3 is preferred over HLS, snipped 30 s previews are refused instead of saved as the track, and a track without an MP3 stream is non-streamable instead of failing an assertion. From Stensel8/streamrip
-- **Fix downloadable tracks failing outright:** anonymously, the original-file endpoint now answers 401 even for tracks marked downloadable, and its empty body crashed the JSON decoding before the status was read. The MP3 stream is used instead. Checked live on four public tracks and one SNIP-policy track.
+- **SoundCloud is no longer supported.** It has almost stopped serving MP3, the only format that was read: out of 303 tracks tried in December 2026, 283 were refused outright. A SoundCloud URL is skipped with an explanation, and `rip repair` skips the failures it left without giving up on the others. The `[soundcloud]` section is dropped from the config, which is backed up first.
+- Asking for an unknown service (`rip search`, `rip id`, `--source`) lists the ones that exist instead of ending in a traceback.
 
 ## All clients
 

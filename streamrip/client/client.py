@@ -34,7 +34,7 @@ class Client(ABC):
     """Abstract base for all streaming-service API clients.
 
     Each concrete subclass wraps one streaming platform (Deezer, Qobuz,
-    Tidal, SoundCloud).  Callers use the interface below to authenticate,
+    Tidal).  Callers use the interface below to authenticate,
     fetch metadata, search, and obtain download URLs without knowing which
     platform is being used.
 

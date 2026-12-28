@@ -71,13 +71,6 @@ arl = ""
 # Set to false to skip lyrics fetching
 fetch_lyrics = true
 
-[soundcloud]
-# Only 0 is available for now
-quality = 0
-# This changes periodically, so it needs to be updated
-client_id = ""
-app_version = ""
-
 [database]
 # Create a database that contains all the track IDs downloaded so far
 # Any time a track logged in the database is requested, it is skipped
@@ -195,6 +188,6 @@ max_search_results = 100
 
 [misc]
 # Metadata to identify this config file. Do not change.
-version = "2.2.1"
+version = "2.3.0"
 # Print a message if a new version of streamrip is available 
 check_for_updates = true

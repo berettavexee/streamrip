@@ -14,7 +14,7 @@ See [CHANGES.md](CHANGES.md) for the full list of fixes and improvements on top 
 
 ---
 
-A scriptable stream downloader for Qobuz, Tidal, Deezer and SoundCloud.
+A scriptable stream downloader for Qobuz, Tidal and Deezer.
 
 ![downloading an album](https://github.com/berettavexee/streamrip/blob/dev/demo/download_album.png?raw=true)
 
@@ -26,7 +26,7 @@ to MP3. Method and caveats in [benchmark.MD](benchmark.MD).
 ## Features
 
 - Fast, concurrent downloads powered by `aiohttp`
-- Downloads tracks, albums, playlists, discographies, and labels from Qobuz, Tidal, Deezer, and SoundCloud
+- Downloads tracks, albums, playlists, discographies, and labels from Qobuz, Tidal and Deezer
 - Downloads Deezer liked tracks from a user profile (`/profile/USER_ID/loved`)
 - Supports downloads of Spotify and Apple Music playlists through [last.fm](https://www.last.fm)
 - Automatically converts files to a preferred format
@@ -91,13 +91,13 @@ rip --codec mp3 url https://open.qobuz.com/album/0060253780968
 
 To set the maximum quality, use the `--quality` option to `0, 1, 2, 3, 4`:
 
-| Quality ID | Audio Quality         | Available Sources                            |
-| ---------- | --------------------- | -------------------------------------------- |
-| 0          | 128 kbps MP3 or AAC   | Deezer, Tidal, SoundCloud (most of the time) |
-| 1          | 320 kbps MP3 or AAC   | Deezer, Tidal, Qobuz, SoundCloud (rarely)    |
-| 2          | 16 bit, 44.1 kHz (CD) | Deezer, Tidal, Qobuz, SoundCloud (rarely)    |
-| 3          | 24 bit, ≤ 96 kHz      | Tidal (MQA), Qobuz, SoundCloud (rarely)      |
-| 4          | 24 bit, ≤ 192 kHz     | Qobuz                                        |
+| Quality ID | Audio Quality         | Available Sources    |
+| ---------- | --------------------- | -------------------- |
+| 0          | 128 kbps MP3 or AAC   | Deezer, Tidal        |
+| 1          | 320 kbps MP3 or AAC   | Deezer, Tidal, Qobuz |
+| 2          | 16 bit, 44.1 kHz (CD) | Deezer, Tidal, Qobuz |
+| 3          | 24 bit, ≤ 96 kHz      | Tidal (MQA), Qobuz   |
+| 4          | 24 bit, ≤ 192 kHz     | Qobuz                |
 
 ```bash
 rip --quality 3 url https://tidal.com/browse/album/147569387

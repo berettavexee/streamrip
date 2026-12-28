@@ -23,7 +23,7 @@ os.makedirs(APP_DIR, mode=0o700, exist_ok=True)
 if os.name == "posix":
     os.chmod(APP_DIR, 0o700)
 DEFAULT_CONFIG_PATH = os.path.join(APP_DIR, "config.toml")
-CURRENT_CONFIG_VERSION = "2.2.1"
+CURRENT_CONFIG_VERSION = "2.3.0"
 
 
 class OutdatedConfigError(Exception):
@@ -99,15 +99,6 @@ class DeezerConfig:
     lower_quality_if_not_available: bool
     # Set to false to skip lyrics fetching
     fetch_lyrics: bool
-
-
-@dataclass(slots=True)
-class SoundcloudConfig:
-    # This changes periodically, so it needs to be updated
-    client_id: str
-    app_version: str
-    # Only 0 is available for now
-    quality: int
 
 
 @dataclass(slots=True)
@@ -278,7 +269,6 @@ class ConfigData:
     qobuz: QobuzConfig
     tidal: TidalConfig
     deezer: DeezerConfig
-    soundcloud: SoundcloudConfig
     lastfm: LastFmConfig
 
     filepaths: FilepathsConfig
@@ -313,7 +303,6 @@ class ConfigData:
         qobuz = QobuzConfig(**toml["qobuz"])  # type: ignore
         tidal = TidalConfig(**toml["tidal"])  # type: ignore
         deezer = DeezerConfig(**toml["deezer"])  # type: ignore
-        soundcloud = SoundcloudConfig(**toml["soundcloud"])  # type: ignore
         lastfm = LastFmConfig(**toml["lastfm"])  # type: ignore
         artwork = ArtworkConfig(**toml["artwork"])  # type: ignore
         filepaths = FilepathsConfig(**toml["filepaths"])  # type: ignore
@@ -330,7 +319,6 @@ class ConfigData:
             qobuz=qobuz,
             tidal=tidal,
             deezer=deezer,
-            soundcloud=soundcloud,
             lastfm=lastfm,
             artwork=artwork,
             filepaths=filepaths,
@@ -359,7 +347,6 @@ class ConfigData:
         update_toml_section_from_config(self.toml["qobuz"], self.qobuz)
         update_toml_section_from_config(self.toml["tidal"], self.tidal)
         update_toml_section_from_config(self.toml["deezer"], self.deezer)
-        update_toml_section_from_config(self.toml["soundcloud"], self.soundcloud)
         update_toml_section_from_config(self.toml["lastfm"], self.lastfm)
         update_toml_section_from_config(self.toml["artwork"], self.artwork)
         update_toml_section_from_config(self.toml["filepaths"], self.filepaths)
@@ -377,11 +364,10 @@ class ConfigData:
     def get_source(
         self,
         source: str,
-    ) -> QobuzConfig | DeezerConfig | SoundcloudConfig | TidalConfig:
+    ) -> QobuzConfig | DeezerConfig | TidalConfig:
         d = {
             "qobuz": self.qobuz,
             "deezer": self.deezer,
-            "soundcloud": self.soundcloud,
             "tidal": self.tidal,
         }
         res = d.get(source)

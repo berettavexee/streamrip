@@ -2,7 +2,6 @@ import asyncio
 import base64
 import functools
 import hashlib
-import itertools
 import json
 import logging
 import os
@@ -10,19 +9,16 @@ import re
 import shutil
 import tempfile
 import threading
-import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Callable, ClassVar, Optional
 
 import aiofiles
 import aiohttp
-import m3u8
 import requests
 from Cryptodome.Cipher import AES, Blowfish
 from Cryptodome.Util import Counter
 
-from .. import converter
 from ..exceptions import NonStreamableError
 from ..utils.integrity import check_integrity
 
@@ -42,13 +38,6 @@ REQUESTS_TIMEOUT = (15, 60)
 
 
 BLOWFISH_SECRET = "g4el58wc0zvf9na1"
-
-
-def generate_temp_path(url: str):
-    return os.path.join(
-        tempfile.gettempdir(),
-        f"__streamrip_{hash(url)}_{time.time()}.download",
-    )
 
 
 def discard_partial_file(path: str) -> None:
@@ -908,164 +897,3 @@ class TidalDashDownloadable(Downloadable):
                 f"FFmpeg could not read the Tidal stream: "
                 f"{stderr.decode(errors='replace').strip()}"
             )
-
-
-class SoundcloudDownloadable(Downloadable):
-    def __init__(self, session, info: dict):
-        self.session = session
-        self.file_type = info["type"]
-        self.source = "soundcloud"
-        if self.file_type in ("mp3", "progressive"):
-            self.extension = "mp3"
-        elif self.file_type == "original":
-            self.extension = "flac"
-        else:
-            raise Exception(f"Invalid file type: {self.file_type}")
-        self.url = info["url"]
-        self._segments = None
-
-    async def _get_segments(self):
-        if self._segments is None:
-            async with self.session.get(self.url) as resp:
-                resp.raise_for_status()
-                content = await resp.text("utf-8")
-            segments = m3u8.loads(content).segments
-            if not segments:
-                raise NonStreamableError("SoundCloud stream has no audio segments")
-            self._segments = segments
-            self._size = len(self._segments)
-        return self._segments
-
-    async def _download(self, path, callback):
-        if self.file_type == "mp3":
-            await self._download_mp3(path, callback)
-        elif self.file_type == "progressive":
-            downloader = BasicDownloadable(
-                self.session, self.url, "mp3", source="soundcloud"
-            )
-            downloader.resume = self.resume
-            await downloader._download(path, callback)
-        else:
-            await self._download_original(path, callback)
-
-    async def _download_original(self, path: str, callback):
-        downloader = BasicDownloadable(
-            self.session, self.url, "flac", source="soundcloud"
-        )
-        downloader.resume = self.resume
-        if not self.resume:
-            await downloader._download(path, callback)
-            self._size = downloader._size
-            engine = converter.FLAC(path)
-            await engine.convert(path)
-            return
-
-        # As with legacy Tidal MQA, conversion creates a new representation.
-        # Keep the resumable CDN source separate until conversion succeeds.
-        source_path = f"{path}.source"
-        await downloader._download(source_path, callback)
-        self._size = downloader._size
-        engine = converter.FLAC(source_path)
-        await engine.convert(path)
-        discard_partial_file(source_path)
-        _remove_resume_metadata(source_path)
-
-    async def _download_mp3(self, path: str, callback):
-        # TODO: make progress bar reflect bytes
-        segments = await self._get_segments()
-        segment_count = len(segments)
-        tasks = [
-            asyncio.create_task(self._download_segment(i, segment.uri))
-            for i, segment in enumerate(segments)
-        ]
-
-        segment_paths: dict[int, str] = {}
-        for coro in asyncio.as_completed(tasks):
-            index, downloaded_path = await coro
-            segment_paths[index] = downloaded_path
-            callback(1)
-
-        ordered_paths = [segment_paths[i] for i in range(segment_count)]
-        await concat_audio_files(ordered_paths, path, "mp3")
-
-    async def _download_segment(self, index: int, segment_uri: str) -> tuple[int, str]:
-        tmp = generate_temp_path(segment_uri)
-        async with self.session.get(segment_uri) as resp:
-            resp.raise_for_status()
-            async with aiofiles.open(tmp, "wb") as file:
-                content = await resp.content.read()
-                await file.write(content)
-        return index, tmp
-
-    async def size(self) -> int:
-        if self.file_type == "mp3":
-            await self._get_segments()
-        return await super().size()
-
-
-async def concat_audio_files(paths: list[str], out: str, ext: str, max_files_open=128):
-    """Concatenate audio files using FFmpeg. Batched by max files open.
-
-    Recurses log_{max_file_open}(len(paths)) times.
-    """
-    if shutil.which("ffmpeg") is None:
-        raise Exception("FFmpeg must be installed.")
-
-    if not paths:
-        raise ValueError("No audio files to concatenate")
-
-    # Base case
-    if len(paths) == 1:
-        shutil.move(paths[0], out)
-        return
-
-    it = iter(paths)
-    num_batches = len(paths) // max_files_open + (
-        1 if len(paths) % max_files_open != 0 else 0
-    )
-    tempdir = tempfile.gettempdir()
-    outpaths = [
-        os.path.join(
-            tempdir,
-            f"__streamrip_ffmpeg_{hash(paths[i * max_files_open])}.{ext}",
-        )
-        for i in range(num_batches)
-    ]
-
-    for p in outpaths:
-        try:
-            os.remove(p)  # in case of failure
-        except FileNotFoundError:
-            pass
-
-    proc_futures = []
-    for i in range(num_batches):
-        command = (
-            "ffmpeg",
-            "-i",
-            f"concat:{'|'.join(itertools.islice(it, max_files_open))}",
-            "-acodec",
-            "copy",
-            "-loglevel",
-            "warning",
-            outpaths[i],
-        )
-        fut = asyncio.create_subprocess_exec(
-            *command, stdin=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
-        )
-        proc_futures.append(fut)
-
-    # Create all processes concurrently
-    processes = await asyncio.gather(*proc_futures)
-
-    # wait for all of them to finish and capture output for error reporting
-    outputs = await asyncio.gather(*[p.communicate() for p in processes])
-    for proc, (stdout, stderr) in zip(processes, outputs):
-        if proc.returncode != 0:
-            stderr_text = stderr.decode(errors="replace") if stderr else ""
-            raise Exception(
-                f"FFmpeg exited with status {proc.returncode}: {stderr_text}",
-            )
-
-    # Recurse on remaining batches
-    await concat_audio_files(outpaths, out, ext)

@@ -69,13 +69,6 @@ lower_quality_if_not_available = true
 arl = "testarl"
 fetch_lyrics = true
 
-[soundcloud]
-# Only 0 is available for now
-quality = 0
-# This changes periodically, so it needs to be updated
-client_id = "clientid"
-app_version = "appversion"
-
 [database]
 # Create a database that contains all the track IDs downloaded so far
 # Any time a track logged in the database is requested, it is skipped
@@ -190,5 +183,5 @@ max_search_results = 100
 
 [misc]
 # Metadata to identify this config file. Do not change.
-version = "2.2.1"
+version = "2.3.0"
 check_for_updates = true

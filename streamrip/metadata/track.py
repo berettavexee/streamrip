@@ -158,40 +158,6 @@ class TrackMetadata:
         )
 
     @classmethod
-    def from_soundcloud(cls, album: AlbumMetadata, resp: dict) -> TrackMetadata:
-        track = resp
-        track_id = track["id"]
-        isrc = typed(safe_get(track, "publisher_metadata", "isrc"), str | None)  # type: ignore[arg-type]
-        bit_depth, sampling_rate = None, None
-        explicit = typed(
-            safe_get(track, "publisher_metadata", "explicit", default=False),
-            bool,
-        )
-
-        title = typed(track["title"].strip(), str)
-        artist = typed(track["user"]["username"], str)
-        tracknumber = 1
-
-        info = TrackInfo(
-            id=track_id,
-            quality=album.info.quality,
-            bit_depth=bit_depth,
-            explicit=explicit,
-            sampling_rate=sampling_rate,
-            work=None,
-        )
-        return cls(
-            info=info,
-            title=title,
-            album=album,
-            artist=artist,
-            tracknumber=tracknumber,
-            discnumber=0,
-            composer=None,
-            isrc=isrc,
-        )
-
-    @classmethod
     def from_tidal(cls, album: AlbumMetadata, track) -> TrackMetadata:
         title = typed(track["title"], str).strip()
         item_id = str(track["id"])
@@ -262,8 +228,6 @@ class TrackMetadata:
             return cls.from_qobuz(album, resp)
         if source == "tidal":
             return cls.from_tidal(album, resp)
-        if source == "soundcloud":
-            return cls.from_soundcloud(album, resp)
         if source == "deezer":
             return cls.from_deezer(album, resp)
         raise Exception

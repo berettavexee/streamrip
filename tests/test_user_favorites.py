@@ -73,7 +73,7 @@ def _media():
 class TestPendingUserFavoritesResolve:
     async def test_source_without_favorites_support_raises(self):
         pending, client = _pending()
-        del client.get_user_favorite_ids  # e.g. Qobuz, Tidal, SoundCloud
+        del client.get_user_favorite_ids  # a service without favorites
         with pytest.raises(NotImplementedError, match="deezer"):
             await pending.resolve()
 

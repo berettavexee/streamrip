@@ -4,7 +4,7 @@ import logging
 import re
 from abc import ABC, abstractmethod
 
-from ..client import Client, SoundcloudClient
+from ..client import Client
 from ..config import Config
 from ..db import Database
 from ..media import (
@@ -45,7 +45,6 @@ URL_REGEX = re.compile(
     r"https?://(?:www|open|play|listen)?\.?(qobuz|tidal|deezer)\.com?(?:(?:/(album|artist|track|playlist|video|label))|(?:\/[-\w]+?))+\/([-\w]+)",
 )
 TIDAL_SHARE_SUFFIX_REGEX = re.compile(r"^(https?://[^/]*tidal\.com/.+?)/u/?$")
-SOUNDCLOUD_URL_REGEX = re.compile(r"https://soundcloud.com/[-\w:/]+")
 QOBUZ_INTERPRETER_URL_REGEX = re.compile(
     r"https?://www\.qobuz\.com/\w\w-\w\w/interpreter/[-\w]+/([-\w]+)",
 )
@@ -284,34 +283,18 @@ class QobuzFavoritesURL(URL):
         return PendingUserFavorites(media_type, client, config, db)
 
 
-class SoundcloudURL(URL):
-    source = "soundcloud"
+def explain_unsupported(url: str) -> str:
+    """Tell why a URL that :func:`parse_url` does not know is skipped.
 
-    def __init__(self, url: str):
-        self.url = url
+    Args:
+        url: The URL.
 
-    async def into_pending(  # type: ignore[override]
-        self,
-        client: SoundcloudClient,
-        config: Config,
-        db: Database,
-    ) -> Pending:
-        resolved = await client.resolve_url(self.url)
-        media_type = resolved["kind"]
-        item_id = str(resolved["id"])
-        if media_type == "track":
-            return PendingSingle(item_id, client, config, db)
-        elif media_type == "playlist":
-            return PendingPlaylist(item_id, client, config, db)
-        else:
-            raise NotImplementedError(media_type)
-
-    @classmethod
-    def from_str(cls, url: str):
-        soundcloud_url = SOUNDCLOUD_URL_REGEX.match(url)
-        if soundcloud_url is None:
-            return None
-        return cls(soundcloud_url.group(0))
+    Returns:
+        A sentence for the user.
+    """
+    if re.match(r"https?://([\w-]+\.)?soundcloud\.com/", url.strip()):
+        return "SoundCloud is no longer supported"
+    return "Unrecognised URL"
 
 
 def parse_url(url: str) -> URL | None:
@@ -328,7 +311,6 @@ def parse_url(url: str) -> URL | None:
         DeezerArtistTopTrackURL.from_str(url),
         GenericURL.from_str(url),
         QobuzInterpreterURL.from_str(url),
-        SoundcloudURL.from_str(url),
         DeezerDynamicURL.from_str(url),
         DeezerFavoriteURL.from_str(url),
         TidalCollectionURL.from_str(url),
