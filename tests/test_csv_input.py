@@ -7,8 +7,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
+from streamrip.media.csv_playlist import PendingCsvPlaylist
 from streamrip.media.destinations import DestinationAllocator
-from streamrip.media.playlist import PendingCsvPlaylist, Playlist
+from streamrip.media.playlist import Playlist
 from streamrip.rip.cli import csv as csv_command
 from streamrip.rip.main import Main
 from streamrip.utils.csv_input import CsvParseError, parse_csv
@@ -102,7 +103,7 @@ def _config(folder, dry_run=False):
     cfg.session.cli.progress_bars = False
     cfg.session.cli.dry_run = dry_run
     cfg.session.downloads.folder = str(folder)
-    cfg.session.lastfm.min_score = 0.85
+    cfg.session.csv.min_score = 0.85
     return cfg
 
 
@@ -187,8 +188,8 @@ async def test_csv_parse_error_is_not_silently_accepted(tmp_path):
 async def test_main_resolve_csv_logs_in_configured_sources():
     main = Main.__new__(Main)
     main.config = _config("/dl")
-    main.config.session.lastfm.source = "deezer"
-    main.config.session.lastfm.fallback_source = "qobuz"
+    main.config.session.csv.source = "deezer"
+    main.config.session.csv.fallback_source = "qobuz"
     main.database = MagicMock()
     main.media = []
     main.destinations = DestinationAllocator()
@@ -235,8 +236,8 @@ def test_csv_cli_options_and_rip_workflow(tmp_path):
         )
 
     assert result.exit_code == 0, result.output
-    assert cfg.session.lastfm.source == "qobuz"
-    assert cfg.session.lastfm.fallback_source == "deezer"
+    assert cfg.session.csv.source == "qobuz"
+    assert cfg.session.csv.fallback_source == "deezer"
     main.resolve_csv.assert_awaited_once_with(str(path))
     main.rip.assert_awaited_once_with()
 

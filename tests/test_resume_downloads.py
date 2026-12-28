@@ -17,7 +17,6 @@ import streamrip.client.downloadable as downloadable_module
 from streamrip.client.downloadable import (
     BasicDownloadable,
     DeezerDownloadable,
-    SoundcloudDownloadable,
     TidalDownloadable,
     _resume_offset,
     _validate_downloaded_size,
@@ -527,39 +526,6 @@ async def test_tidal_mqa_resume_separates_encrypted_and_decrypted_parts(
 
     assert await asyncio.to_thread(part.read_bytes) == b"plain"
     assert not await asyncio.to_thread(encrypted_path.exists)
-
-
-async def test_soundcloud_original_resume_separates_source_and_conversion(
-    tmp_path, monkeypatch
-):
-    soundcloud = SoundcloudDownloadable(
-        MagicMock(), {"type": "original", "url": "https://example.invalid/a"}
-    )
-    soundcloud.resume = True
-    part = tmp_path / "track.flac.part"
-    source_path = Path(f"{part}.source")
-
-    async def fake_download(_self, path, _callback):
-        assert path == str(source_path)
-        await asyncio.to_thread(Path(path).write_bytes, b"encrypted")
-        _write_resume_metadata(path, "https://example.invalid/a", 9, {})
-
-    class FakeEngine:
-        def __init__(self, filename):
-            assert filename == str(source_path)
-
-        async def convert(self, destination):
-            assert destination == str(part)
-            assert await asyncio.to_thread(source_path.read_bytes) == b"encrypted"
-            await asyncio.to_thread(Path(destination).write_bytes, b"converted")
-
-    monkeypatch.setattr(BasicDownloadable, "_download", fake_download)
-    monkeypatch.setattr(downloadable_module.converter, "FLAC", FakeEngine)
-    await soundcloud._download_original(str(part), lambda _n: None)
-
-    assert await asyncio.to_thread(part.read_bytes) == b"converted"
-    assert not await asyncio.to_thread(source_path.exists)
-    assert not await asyncio.to_thread(Path(f"{source_path}.meta").exists)
 
 
 @pytest.fixture

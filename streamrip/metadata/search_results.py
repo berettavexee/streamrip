@@ -259,11 +259,7 @@ class SearchResults:
 
         results = []
         for page in pages:
-            if source == "soundcloud":
-                items = page["collection"]
-                for item in items:
-                    results.append(summary_type.from_item(item))
-            elif source == "qobuz":
+            if source == "qobuz":
                 key = media_type + "s"
                 for item in page[key]["items"]:
                     results.append(summary_type.from_item(item))

@@ -45,22 +45,6 @@ def _deezer(**overrides):
     return base
 
 
-def _soundcloud(**overrides):
-    base = {
-        "id": "sc-1",
-        "user": {"username": "User"},
-        "created_at": "2020-06-15T00:00:00Z",
-        "publisher_metadata": {
-            "artist": "Publisher Artist",
-            "album_title": "SC Album",
-            "explicit": False,
-            "p_line": "(P) 2020 Label",
-        },
-    }
-    base.update(overrides)
-    return base
-
-
 def _tidal(**overrides):
     base = {
         "id": 1,
@@ -113,9 +97,6 @@ _PATCH_COVERS = {
     "qobuz": patch("streamrip.metadata.album.Covers.from_qobuz", return_value=_COVERS),
     "deezer": patch(
         "streamrip.metadata.album.Covers.from_deezer", return_value=_COVERS
-    ),
-    "soundcloud": patch(
-        "streamrip.metadata.album.Covers.from_soundcloud", return_value=_COVERS
     ),
     "tidal": patch("streamrip.metadata.album.Covers.from_tidal", return_value=_COVERS),
 }
@@ -495,63 +476,6 @@ def test_from_deezer_genres():
 
 
 # ---------------------------------------------------------------------------
-# AlbumMetadata.from_soundcloud
-# ---------------------------------------------------------------------------
-
-
-def test_from_soundcloud_basic():
-    with _PATCH_COVERS["soundcloud"]:
-        meta = AlbumMetadata.from_soundcloud(_soundcloud())
-    assert meta.album == "SC Album"
-    assert meta.albumartist == "Publisher Artist"
-    assert meta.year == "2020"
-    assert meta.info.quality == 0
-    assert meta.info.container == "MP3"
-
-
-def test_from_soundcloud_artist_fallback_to_username():
-    resp = _soundcloud(publisher_metadata={"album_title": "Album"})
-    with _PATCH_COVERS["soundcloud"]:
-        meta = AlbumMetadata.from_soundcloud(resp)
-    assert meta.albumartist == "User"
-
-
-def test_from_soundcloud_no_publisher_metadata():
-    resp = _soundcloud()
-    del resp["publisher_metadata"]
-    with _PATCH_COVERS["soundcloud"]:
-        meta = AlbumMetadata.from_soundcloud(resp)
-    assert meta.albumartist == "User"
-    assert meta.album == "Unknown album"
-
-
-def test_from_soundcloud_genre():
-    resp = _soundcloud(genre="Electronic")
-    with _PATCH_COVERS["soundcloud"]:
-        meta = AlbumMetadata.from_soundcloud(resp)
-    assert meta.genre == ["Electronic"]
-
-
-def test_from_soundcloud_no_genre():
-    with _PATCH_COVERS["soundcloud"]:
-        meta = AlbumMetadata.from_soundcloud(_soundcloud())
-    assert meta.genre == []
-
-
-def test_from_soundcloud_explicit():
-    resp = _soundcloud(
-        publisher_metadata={
-            "artist": "A",
-            "album_title": "B",
-            "explicit": True,
-        }
-    )
-    with _PATCH_COVERS["soundcloud"]:
-        meta = AlbumMetadata.from_soundcloud(resp)
-    assert meta.info.explicit is True
-
-
-# ---------------------------------------------------------------------------
 # AlbumMetadata.from_tidal
 # ---------------------------------------------------------------------------
 
@@ -753,12 +677,6 @@ def test_from_track_resp_tidal():
     assert meta.album == "Album"
 
 
-def test_from_track_resp_soundcloud():
-    with _PATCH_COVERS["soundcloud"]:
-        meta = AlbumMetadata.from_track_resp(_soundcloud(), "soundcloud")
-    assert meta.album == "SC Album"
-
-
 def test_from_track_resp_deezer_full_album():
     resp = {"album": _deezer()}
     with _PATCH_COVERS["deezer"]:
@@ -793,12 +711,6 @@ def test_from_album_resp_tidal():
     with _PATCH_COVERS["tidal"]:
         meta = AlbumMetadata.from_album_resp(_tidal(), "tidal")
     assert meta.album == "Album"
-
-
-def test_from_album_resp_soundcloud():
-    with _PATCH_COVERS["soundcloud"]:
-        meta = AlbumMetadata.from_album_resp(_soundcloud(), "soundcloud")
-    assert meta.album == "SC Album"
 
 
 def test_from_album_resp_deezer():

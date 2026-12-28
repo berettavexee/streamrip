@@ -692,7 +692,6 @@ class PendingSingle(Pending):
             logger.error(f"Error fetching track {self.id}: {e}")
             self.db.set_failed(self.client.source, "track", self.id)
             return None
-        # Patch for soundcloud
         try:
             album = AlbumMetadata.from_track_resp(resp, self.client.source)
         except Exception as e:

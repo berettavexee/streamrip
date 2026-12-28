@@ -86,7 +86,6 @@ class TestErrorHandling:
             patch("streamrip.rip.main.QobuzClient"),
             patch("streamrip.rip.main.TidalClient"),
             patch("streamrip.rip.main.DeezerClient"),
-            patch("streamrip.rip.main.SoundcloudClient"),
         ):
             main = Main(mock_config)
 
@@ -125,7 +124,6 @@ def _patched_main():
         patch("streamrip.rip.main.QobuzClient"),
         patch("streamrip.rip.main.TidalClient"),
         patch("streamrip.rip.main.DeezerClient"),
-        patch("streamrip.rip.main.SoundcloudClient"),
     ):
         yield Main(mock_config)
 

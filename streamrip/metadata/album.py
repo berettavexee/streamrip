@@ -275,67 +275,6 @@ class AlbumMetadata:
         )
 
     @classmethod
-    def from_soundcloud(cls, resp) -> AlbumMetadata:
-        track = resp
-        track_id = track["id"]
-        bit_depth, sampling_rate = None, None
-        explicit = typed(
-            safe_get(track, "publisher_metadata", "explicit", default=False),
-            bool,
-        )
-        genre = typed(track.get("genre"), str | None)  # type: ignore[arg-type]
-        genres = [genre] if genre is not None else []
-        artist = typed(safe_get(track, "publisher_metadata", "artist"), str | None)  # type: ignore[arg-type]
-        artist = artist or typed(track["user"]["username"], str)
-        albumartist = artist
-        date = typed(track.get("created_at"), str)
-        year = date[:4]
-        label = typed(track.get("label_name"), str | None)  # type: ignore[arg-type]
-        description = typed(track.get("description"), str | None)  # type: ignore[arg-type]
-        album_title = typed(
-            safe_get(track, "publisher_metadata", "album_title"),
-            str | None,  # type: ignore[arg-type]
-        )
-        album_title = album_title or "Unknown album"
-        copyright = typed(safe_get(track, "publisher_metadata", "p_line"), str | None)  # type: ignore[arg-type]
-        tracktotal = 1
-        disctotal = 1
-        quality = 0
-        covers = Covers.from_soundcloud(resp)
-
-        info = AlbumInfo(
-            # There are no albums in soundcloud, so we just identify them by a track ID
-            id=track_id,
-            quality=quality,
-            container="MP3",
-            label=label,
-            explicit=explicit,
-            sampling_rate=sampling_rate,
-            bit_depth=bit_depth,
-            booklets=None,
-        )
-        return AlbumMetadata(
-            info,
-            album_title,
-            albumartist,
-            year,
-            genre=genres,
-            covers=covers,
-            albumcomposer=None,
-            comment=None,
-            compilation=None,
-            copyright=copyright,
-            date=date,
-            description=description,
-            disctotal=disctotal,
-            encoder=None,
-            grouping=None,
-            lyrics=None,
-            purchase_date=None,
-            tracktotal=tracktotal,
-        )
-
-    @classmethod
     def from_tidal(cls, resp) -> AlbumMetadata | None:
         """
 
@@ -557,8 +496,6 @@ class AlbumMetadata:
             return cls.from_qobuz(resp["album"])
         if source == "tidal":
             return cls.from_tidal_playlist_track_resp(resp)
-        if source == "soundcloud":
-            return cls.from_soundcloud(resp)
         if source == "deezer":
             if "tracks" not in resp["album"]:
                 return cls.from_incomplete_deezer_track_resp(resp)
@@ -571,8 +508,6 @@ class AlbumMetadata:
             return cls.from_qobuz(resp)
         if source == "tidal":
             return cls.from_tidal(resp)
-        if source == "soundcloud":
-            return cls.from_soundcloud(resp)
         if source == "deezer":
             return cls.from_deezer(resp)
         raise Exception("Invalid source")

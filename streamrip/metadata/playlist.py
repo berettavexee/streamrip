@@ -5,40 +5,7 @@ from .album import AlbumMetadata
 from .track import TrackMetadata
 from .util import safe_get, typed
 
-NON_STREAMABLE = "_non_streamable"
-ORIGINAL_DOWNLOAD = "_original_download"
-NOT_RESOLVED = "_not_resolved"
-
 logger = logging.getLogger("streamrip")
-
-
-def get_soundcloud_id(resp: dict) -> str:
-    item_id = resp["id"]
-    if "media" not in resp:
-        return f"{item_id}|{NOT_RESOLVED}"
-
-    if not resp["streamable"] or resp["policy"] == "BLOCK":
-        return f"{item_id}|{NON_STREAMABLE}"
-
-    if resp["downloadable"] and resp["has_downloads_left"]:
-        return f"{item_id}|{ORIGINAL_DOWNLOAD}"
-
-    url = None
-    for tc in resp["media"]["transcodings"]:
-        fmt = tc["format"]
-        if fmt["protocol"] == "hls" and fmt["mime_type"] == "audio/mpeg":
-            url = tc["url"]
-            break
-
-    if url is None:
-        return f"{item_id}|{NON_STREAMABLE}"
-    return f"{item_id}|{url}"
-
-
-def parse_soundcloud_id(item_id: str) -> tuple[str, str]:
-    info = item_id.split("|")
-    assert len(info) == 2
-    return (info[0], info[1])
 
 
 @dataclass(slots=True)
@@ -73,29 +40,6 @@ class PlaylistMetadata:
         return cls(name, tracks)
 
     @classmethod
-    def from_soundcloud(cls, resp: dict):
-        """Convert a (modified) soundcloud API response to PlaylistMetadata.
-
-        Args:
-        ----
-            resp (dict): The response, except there should not be any partially resolved items
-            in the playlist.
-
-            e.g. If soundcloud only returns the full metadata of 5 of them, the rest of the
-            elements in resp['tracks'] should be replaced with their full metadata.
-
-        Returns:
-        -------
-            PlaylistMetadata object.
-        """
-        name = typed(resp["title"], str)
-        tracks = [
-            TrackMetadata.from_soundcloud(AlbumMetadata.from_soundcloud(track), track)
-            for track in resp["tracks"]
-        ]
-        return cls(name, tracks)
-
-    @classmethod
     def from_deezer(cls, resp: dict):
         name = typed(resp["title"], str)
         tracks = [str(track["id"]) for track in resp["tracks"]]
@@ -119,8 +63,6 @@ class PlaylistMetadata:
     def from_resp(cls, resp: dict, source: str):
         if source == "qobuz":
             return cls.from_qobuz(resp)
-        elif source == "soundcloud":
-            return cls.from_soundcloud(resp)
         elif source == "deezer":
             return cls.from_deezer(resp)
         elif source == "tidal":

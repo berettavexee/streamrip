@@ -6,7 +6,7 @@ from streamrip.rip.parse_url import (
     DeezerDynamicURL,
     GenericURL,
     QobuzInterpreterURL,
-    SoundcloudURL,
+    explain_unsupported,
     parse_url,
 )
 
@@ -135,18 +135,21 @@ class TestParseURL(unittest.TestCase):
             self.assertIsNotNone(result, f"Should parse URL: {url}")
             self.assertIsInstance(result, GenericURL)
 
-    def test_soundcloud_url(self):
-        """Test that Soundcloud URLs are matched correctly."""
-        urls = [
-            "https://soundcloud.com/artist-name/track-name",
-            "https://soundcloud.com/artist-name/sets/playlist-name",
-        ]
+    def test_lastfm_is_explained(self):
+        """Its playlists were read by `rip lastfm`."""
+        url = "https://www.last.fm/user/x/loved"
+        self.assertIsNone(parse_url(url))
+        self.assertIn("rip csv", explain_unsupported(url))
 
-        for url in urls:
-            result = parse_url(url)
-            self.assertIsNotNone(result, f"Should parse URL: {url}")
-            self.assertIsInstance(result, SoundcloudURL)
-            self.assertEqual(result.source, "soundcloud")
+    def test_soundcloud_is_explained(self):
+        """It used to work: say so rather than "unrecognised"."""
+        for url in (
+            "https://soundcloud.com/artist/track",
+            "https://on.soundcloud.com/abc",
+        ):
+            self.assertIsNone(parse_url(url))
+            self.assertIn("SoundCloud", explain_unsupported(url))
+        self.assertEqual(explain_unsupported("https://x.com/"), "Unrecognised URL")
 
 
 class TestDeezerDynamicURL(unittest.TestCase):
@@ -381,39 +384,6 @@ class TestDeezerDynamicURLExtract(unittest.TestCase):
                     "https://dzr.page.link/xyz", mock_client
                 )
             )
-
-
-class TestSoundcloudURLIntoPending(unittest.TestCase):
-    def _get_url_obj(self, url="https://soundcloud.com/artist/track"):
-        result = parse_url(url)
-        self.assertIsNotNone(result)
-        return result
-
-    def test_into_pending_track(self):
-        obj = self._get_url_obj()
-        mock_client = AsyncMock()
-        mock_client.resolve_url.return_value = {"kind": "track", "id": 42}
-
-        pending = asyncio.run(obj.into_pending(mock_client, AsyncMock(), AsyncMock()))
-        self.assertEqual(pending.__class__.__name__, "PendingSingle")
-        self.assertEqual(pending.id, "42")
-
-    def test_into_pending_playlist(self):
-        obj = self._get_url_obj("https://soundcloud.com/artist/sets/mix")
-        mock_client = AsyncMock()
-        mock_client.resolve_url.return_value = {"kind": "playlist", "id": 99}
-
-        pending = asyncio.run(obj.into_pending(mock_client, AsyncMock(), AsyncMock()))
-        self.assertEqual(pending.__class__.__name__, "PendingPlaylist")
-        self.assertEqual(pending.id, "99")
-
-    def test_into_pending_unknown_raises(self):
-        obj = self._get_url_obj()
-        mock_client = AsyncMock()
-        mock_client.resolve_url.return_value = {"kind": "user", "id": 1}
-
-        with self.assertRaises(NotImplementedError):
-            asyncio.run(obj.into_pending(mock_client, AsyncMock(), AsyncMock()))
 
 
 if __name__ == "__main__":

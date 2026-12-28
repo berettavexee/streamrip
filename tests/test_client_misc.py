@@ -148,19 +148,10 @@ class TestDeezerGetTrackForPlaylist:
         client.get_track.assert_called_once_with("42", fetch_album=False)
 
 
-# ── Client constructors (soundcloud, qobuz, tidal) ───────────────────────────
+# ── Client constructors (qobuz, tidal) ───────────────────────────────────────
 
 
 class TestClientConstructors:
-    def test_soundcloud_client_init(self):
-        from streamrip.client.soundcloud import SoundcloudClient
-
-        config = Config.defaults()
-        config.session.downloads.requests_per_minute = 0
-        client = SoundcloudClient(config)
-        assert client.logged_in is False
-        assert client.source == "soundcloud"
-
     def test_qobuz_client_init(self):
         from streamrip.client.qobuz import QobuzClient
 

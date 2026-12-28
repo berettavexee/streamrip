@@ -3,7 +3,7 @@
 import logging
 import os
 import stat
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from aiohttp import web
@@ -12,10 +12,8 @@ from click.testing import CliRunner
 
 from streamrip import config as config_module
 from streamrip import qobuz_backfill
-from streamrip.client.downloadable import SoundcloudDownloadable, concat_audio_files
 from streamrip.client.qobuz import QobuzClient
 from streamrip.config import Config, set_user_defaults
-from streamrip.exceptions import NonStreamableError
 from streamrip.filepath_utils import clean_filepath
 from streamrip.media.track import Track
 from streamrip.rip import cli
@@ -77,7 +75,7 @@ def _quiet():
         ["file", "PATH"],
         ["search", "qobuz", "album", "x"],
         ["id", "qobuz", "album", "1"],
-        ["lastfm", "https://www.last.fm/x"],
+        ["csv", "PATH"],
         ["database", "browse", "downloads"],
     ],
 )
@@ -204,23 +202,7 @@ def test_the_sidecar_follows_the_umask(tmp_path):
     assert stat.S_IMODE(path.stat().st_mode) == 0o644
 
 
-# ── SoundCloud and Qobuz ─────────────────────────────────────────────────────
-
-
-async def test_a_soundcloud_stream_without_segments_is_an_error():
-    resp = MagicMock(text=AsyncMock(return_value="#EXTM3U\n#EXT-X-ENDLIST\n"))
-    session = MagicMock()
-    session.get.return_value.__aenter__ = AsyncMock(return_value=resp)
-    session.get.return_value.__aexit__ = AsyncMock(return_value=False)
-    downloadable = SoundcloudDownloadable(session, {"type": "mp3", "url": "u"})
-    with pytest.raises(NonStreamableError, match="no audio segments"):
-        await downloadable._download("unused", lambda _: None)
-
-
-async def test_concatenating_nothing_is_an_error(monkeypatch):
-    monkeypatch.setattr("shutil.which", lambda _: "ffmpeg")
-    with pytest.raises(ValueError, match="No audio files"):
-        await concat_audio_files([], "out", "mp3")
+# ── Qobuz ────────────────────────────────────────────────────────────────────
 
 
 async def test_every_qobuz_favorite_is_returned():

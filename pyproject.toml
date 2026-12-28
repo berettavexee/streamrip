@@ -5,7 +5,7 @@
 [project]
 name = "streamrip"
 version = "2.2.1"
-description = "A fast, all-in-one music downloader for Qobuz, Deezer, Tidal, and SoundCloud"
+description = "A fast, all-in-one music downloader for Qobuz, Deezer and Tidal"
 authors = [{ name = "nathom", email = "nathanthomas707@gmail.com" }]
 license = "GPL-3.0-only"
 readme = "README.md"

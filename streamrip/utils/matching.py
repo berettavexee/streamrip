@@ -40,11 +40,11 @@ def score_similarity(
     """Return a composite [0, 1] score for how well a search result matches a query.
 
     Args:
-        query_title: Title from the Last.fm playlist entry.
-        query_artists: Artist names from the Last.fm playlist entry (usually one).
+        query_title: Title from the track list.
+        query_artists: Artist names from the track list (usually one).
         result_title: Title of the candidate result from the streaming API.
         result_artist: Primary artist of the candidate result.
-        query_duration: Expected track duration in seconds (from Last.fm), or None.
+        query_duration: Expected track duration in seconds (from the list), or None.
         result_duration: Candidate track duration in seconds (from the streaming
             API), or None.  When both are provided and ``duration_close()``
             confirms they match, an 8 % bonus is applied to the composite score

@@ -16,14 +16,14 @@ from tomlkit.toml_document import TOMLDocument
 logger = logging.getLogger("streamrip")
 
 APP_DIR = click.get_app_dir("streamrip")
-# The app directory holds the config (Deezer ARL, Qobuz token, Tidal tokens,
-# Last.fm key) and the databases: owner-only. chmod as well, since makedirs'
-# mode is filtered by the umask and ignored for a directory that exists.
+# The app directory holds the config (Deezer ARL, Qobuz token, Tidal tokens)
+# and the databases: owner-only. chmod as well, since makedirs' mode is
+# filtered by the umask and ignored for a directory that exists.
 os.makedirs(APP_DIR, mode=0o700, exist_ok=True)
 if os.name == "posix":
     os.chmod(APP_DIR, 0o700)
 DEFAULT_CONFIG_PATH = os.path.join(APP_DIR, "config.toml")
-CURRENT_CONFIG_VERSION = "2.2.1"
+CURRENT_CONFIG_VERSION = "2.3.0"
 
 
 class OutdatedConfigError(Exception):
@@ -99,15 +99,6 @@ class DeezerConfig:
     lower_quality_if_not_available: bool
     # Set to false to skip lyrics fetching
     fetch_lyrics: bool
-
-
-@dataclass(slots=True)
-class SoundcloudConfig:
-    # This changes periodically, so it needs to be updated
-    client_id: str
-    app_version: str
-    # Only 0 is available for now
-    quality: int
 
 
 @dataclass(slots=True)
@@ -221,18 +212,12 @@ class DownloadsConfig:
 
 
 @dataclass(slots=True)
-class LastFmConfig:
+class CsvConfig:
     # The source on which to search for the tracks.
     source: str
     # If no results were found with the primary source, the item is searched for
     # on this one.
     fallback_source: str
-    # API key for Last.fm — required for user library and artist track URLs.
-    # Register a free key at https://www.last.fm/api/account/create
-    api_key: str = ""
-    # Maximum number of tracks to fetch for user library and artist top-track URLs.
-    # Increase to download more; set to 0 for no limit (may fetch thousands of tracks).
-    max_tracks: int = 50
     # Minimum similarity score (0-1) to accept a search result as a match.
     # Candidates below this threshold are rejected and logged as warnings.
     # Raise to reduce false positives; lower if too many tracks are skipped.
@@ -278,8 +263,7 @@ class ConfigData:
     qobuz: QobuzConfig
     tidal: TidalConfig
     deezer: DeezerConfig
-    soundcloud: SoundcloudConfig
-    lastfm: LastFmConfig
+    csv: CsvConfig
 
     filepaths: FilepathsConfig
     artwork: ArtworkConfig
@@ -313,8 +297,7 @@ class ConfigData:
         qobuz = QobuzConfig(**toml["qobuz"])  # type: ignore
         tidal = TidalConfig(**toml["tidal"])  # type: ignore
         deezer = DeezerConfig(**toml["deezer"])  # type: ignore
-        soundcloud = SoundcloudConfig(**toml["soundcloud"])  # type: ignore
-        lastfm = LastFmConfig(**toml["lastfm"])  # type: ignore
+        csv = CsvConfig(**toml["csv"])  # type: ignore
         artwork = ArtworkConfig(**toml["artwork"])  # type: ignore
         filepaths = FilepathsConfig(**toml["filepaths"])  # type: ignore
         metadata = MetadataConfig(**toml["metadata"])  # type: ignore
@@ -330,8 +313,7 @@ class ConfigData:
             qobuz=qobuz,
             tidal=tidal,
             deezer=deezer,
-            soundcloud=soundcloud,
-            lastfm=lastfm,
+            csv=csv,
             artwork=artwork,
             filepaths=filepaths,
             metadata=metadata,
@@ -359,8 +341,7 @@ class ConfigData:
         update_toml_section_from_config(self.toml["qobuz"], self.qobuz)
         update_toml_section_from_config(self.toml["tidal"], self.tidal)
         update_toml_section_from_config(self.toml["deezer"], self.deezer)
-        update_toml_section_from_config(self.toml["soundcloud"], self.soundcloud)
-        update_toml_section_from_config(self.toml["lastfm"], self.lastfm)
+        update_toml_section_from_config(self.toml["csv"], self.csv)
         update_toml_section_from_config(self.toml["artwork"], self.artwork)
         update_toml_section_from_config(self.toml["filepaths"], self.filepaths)
         update_toml_section_from_config(self.toml["metadata"], self.metadata)
@@ -377,11 +358,10 @@ class ConfigData:
     def get_source(
         self,
         source: str,
-    ) -> QobuzConfig | DeezerConfig | SoundcloudConfig | TidalConfig:
+    ) -> QobuzConfig | DeezerConfig | TidalConfig:
         d = {
             "qobuz": self.qobuz,
             "deezer": self.deezer,
-            "soundcloud": self.soundcloud,
             "tidal": self.tidal,
         }
         res = d.get(source)
@@ -702,6 +682,10 @@ def _nested_set(dictionary, *keys, val):
     final[keys[-1]] = val
 
 
+# Sections that changed name: a user's settings follow.
+_RENAMED_SECTIONS = {"lastfm": "csv"}
+
+
 def update_config(old_with_data: dict, new_without_data: dict):
     """Used to update config when a new config version is detected.
 
@@ -709,8 +693,13 @@ def update_config(old_with_data: dict, new_without_data: dict):
     new configs are copied from old to new. The remaining keep their default value.
 
     Assumes that new_without_data contains default config values of the
-    latest version.
+    latest version. A section of ``_RENAMED_SECTIONS`` is read under its new
+    name.
     """
+    old_with_data = {
+        _RENAMED_SECTIONS.get(name, name): section
+        for name, section in old_with_data.items()
+    }
     old_keys = _get_dict_keys_r(old_with_data)
     new_keys = _get_dict_keys_r(new_without_data)
     common = old_keys.intersection(new_keys)

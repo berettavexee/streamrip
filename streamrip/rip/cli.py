@@ -142,9 +142,9 @@ def _override_matching_sources(
         fallback_source: Same for the second source.
     """
     if source is not None:
-        config.session.lastfm.source = source
+        config.session.csv.source = source
     if fallback_source is not None:
-        config.session.lastfm.fallback_source = fallback_source
+        config.session.csv.fallback_source = fallback_source
 
 
 def coro(f):
@@ -289,7 +289,6 @@ def rip(
         c.session.qobuz.quality = quality
         c.session.tidal.quality = quality
         c.session.deezer.quality = quality
-        c.session.soundcloud.quality = quality
 
     if codec is not None:
         c.session.conversion.enabled = True
@@ -341,10 +340,6 @@ async def url(ctx, urls):
     Tidal:
       https://tidal.com/browse/album/...
       https://tidal.com/browse/track/...
-
-    \b
-    SoundCloud:
-      https://soundcloud.com/artist/track
     """
     async with _download_session(ctx, _config(ctx), check_updates=True) as main:
         await main.add_all(urls)
@@ -833,7 +828,7 @@ async def csv(ctx, source, fallback_source, path):
 
     Optional duration columns are expressed in seconds (duration) or
     milliseconds (duration_ms). Comma, semicolon and tab delimiters are
-    supported. Matching uses the [lastfm] source, fallback and min_score config.
+    supported. Matching uses the [csv] source, fallback and min_score config.
     """
     config = _config(ctx)
     _override_matching_sources(config, source, fallback_source)
@@ -845,22 +840,26 @@ async def csv(ctx, source, fallback_source, path):
             ctx.exit(1)
 
 
-@rip.command()
-@click.option("-s", "--source", help="The source to search tracks on.")
-@click.option(
-    "-fs",
-    "--fallback-source",
-    help="The source to search tracks on if no results were found with the main source.",
+@rip.command(
+    hidden=True,
+    context_settings={"ignore_unknown_options": True, "help_option_names": []},
 )
-@click.argument("url", required=True)
-@click.pass_context
-@coro
-async def lastfm(ctx, source, fallback_source, url):
-    """Download tracks from a last.fm playlist."""
-    config = _config(ctx)
-    _override_matching_sources(config, source, fallback_source)
-    async with _download_session(ctx, config) as main:
-        await main.resolve_lastfm(url)
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+def lastfm(args):
+    """Explain that Last.fm playlists are no longer read.
+
+    Args:
+        args: Whatever the command used to take, so that an old command line
+            gets the explanation and not a complaint about its options.
+
+    Raises:
+        click.ClickException: Always.
+    """
+    raise click.ClickException(
+        "Last.fm is no longer supported: its API now requires a Pro subscription "
+        "and its pages refuse automated reading. Export the list to a CSV file "
+        "with title and artist columns, then use `rip csv FILE`."
+    )
 
 
 @rip.command()

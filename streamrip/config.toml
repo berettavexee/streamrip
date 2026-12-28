@@ -71,13 +71,6 @@ arl = ""
 # Set to false to skip lyrics fetching
 fetch_lyrics = true
 
-[soundcloud]
-# Only 0 is available for now
-quality = 0
-# This changes periodically, so it needs to be updated
-client_id = ""
-app_version = ""
-
 [database]
 # Create a database that contains all the track IDs downloaded so far
 # Any time a track logged in the database is requested, it is skipped
@@ -166,20 +159,13 @@ restrict_characters = false
 # Setting this to false may cause downloads to fail on some systems
 truncate_to = 120
 
-# Last.fm playlists are downloaded by searching for the titles of the tracks
-[lastfm]
+# `rip csv`: the tracks of a list are searched for by title and artist
+[csv]
 # The source on which to search for the tracks.
 source = "qobuz"
 # If no results were found with the primary source, the item is searched for
 # on this one.
 fallback_source = ""
-# API key for Last.fm — required for user library and artist track URLs.
-# Register a key at https://www.last.fm/api/account/create
-# Since December 2026, Last.fm may require its owner to have a Pro subscription.
-api_key = ""
-# Maximum number of tracks to fetch for user library and artist top-track URLs.
-# Increase to download more; set to 0 for no limit (may fetch thousands of tracks).
-max_tracks = 50
 # Minimum similarity score (0-1) to accept a search result as a match.
 # Candidates below this threshold are rejected and logged as warnings.
 # Raise to reduce false positives; lower if too many tracks are skipped.
@@ -195,6 +181,6 @@ max_search_results = 100
 
 [misc]
 # Metadata to identify this config file. Do not change.
-version = "2.2.1"
+version = "2.3.0"
 # Print a message if a new version of streamrip is available 
 check_for_updates = true

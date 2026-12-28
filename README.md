@@ -14,7 +14,7 @@ See [CHANGES.md](CHANGES.md) for the full list of fixes and improvements on top 
 
 ---
 
-A scriptable stream downloader for Qobuz, Tidal, Deezer and SoundCloud.
+A scriptable stream downloader for Qobuz, Tidal and Deezer.
 
 ![downloading an album](https://github.com/berettavexee/streamrip/blob/dev/demo/download_album.png?raw=true)
 
@@ -26,9 +26,9 @@ to MP3. Method and caveats in [benchmark.MD](benchmark.MD).
 ## Features
 
 - Fast, concurrent downloads powered by `aiohttp`
-- Downloads tracks, albums, playlists, discographies, and labels from Qobuz, Tidal, Deezer, and SoundCloud
+- Downloads tracks, albums, playlists, discographies, and labels from Qobuz, Tidal and Deezer
 - Downloads Deezer liked tracks from a user profile (`/profile/USER_ID/loved`)
-- Supports downloads of Spotify and Apple Music playlists through [last.fm](https://www.last.fm)
+- Downloads playlists from any service that can export them to a CSV file of titles and artists
 - Automatically converts files to a preferred format
 - Has a database that stores the downloaded tracks' IDs so that repeats are avoided
 - Concurrency and rate limiting
@@ -91,13 +91,13 @@ rip --codec mp3 url https://open.qobuz.com/album/0060253780968
 
 To set the maximum quality, use the `--quality` option to `0, 1, 2, 3, 4`:
 
-| Quality ID | Audio Quality         | Available Sources                            |
-| ---------- | --------------------- | -------------------------------------------- |
-| 0          | 128 kbps MP3 or AAC   | Deezer, Tidal, SoundCloud (most of the time) |
-| 1          | 320 kbps MP3 or AAC   | Deezer, Tidal, Qobuz, SoundCloud (rarely)    |
-| 2          | 16 bit, 44.1 kHz (CD) | Deezer, Tidal, Qobuz, SoundCloud (rarely)    |
-| 3          | 24 bit, ≤ 96 kHz      | Tidal (MQA), Qobuz, SoundCloud (rarely)      |
-| 4          | 24 bit, ≤ 192 kHz     | Qobuz                                        |
+| Quality ID | Audio Quality         | Available Sources    |
+| ---------- | --------------------- | -------------------- |
+| 0          | 128 kbps MP3 or AAC   | Deezer, Tidal        |
+| 1          | 320 kbps MP3 or AAC   | Deezer, Tidal, Qobuz |
+| 2          | 16 bit, 44.1 kHz (CD) | Deezer, Tidal, Qobuz |
+| 3          | 24 bit, ≤ 96 kHz      | Tidal (MQA), Qobuz   |
+| 4          | 24 bit, ≤ 192 kHz     | Qobuz                |
 
 ```bash
 rip --quality 3 url https://tidal.com/browse/album/147569387
@@ -119,17 +119,11 @@ Search for *Rumours* on Tidal, and download it
 rip search tidal album 'fleetwood mac rumours'
 ```
 
-Download a last.fm playlist using the lastfm command
-
-```
-rip lastfm https://www.last.fm/user/nathan3895/playlists/12126195
-```
-
 ### CSV track lists
 
 `rip csv` accepts comma, semicolon or tab delimited files with mandatory `title`
 and `artist` columns. `duration` (seconds) and `duration_ms` (milliseconds) are
-optional; a UTF-8 BOM is accepted. Matching uses the `[lastfm]` configuration,
+optional; a UTF-8 BOM is accepted. Matching uses the `[csv]` configuration,
 including `source`, `fallback_source` and `min_score`.
 
 ```bash
@@ -258,8 +252,8 @@ bare command matches what CI runs. Symbols that only look unused — click
 commands, config fields deserialised from TOML, methods kept for upstream parity
 — belong in the whitelist, with a comment saying which case they are.
 
-`./run_realworld_tests.sh` runs `rip` against live Deezer/Last.fm URLs — tracks,
-album, playlist, loved tracks, artist top tracks, Last.fm, AIFF/OPUS conversion
+`./run_realworld_tests.sh` runs `rip` against live Deezer URLs — tracks,
+album, playlist, loved tracks, artist top tracks, a CSV list, AIFF/OPUS conversion
 and `rip repair` — each case isolated in `realworld_runs/<timestamp>/` with its
 own DEBUG log, and validated on container/extension coherence and on tags. Copy
 `test_urls.env.example` to `test_urls.env` and fill in your own URLs; any case

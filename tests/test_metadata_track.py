@@ -62,17 +62,6 @@ def _tidal_resp(**overrides):
     return base
 
 
-def _soundcloud_resp(**overrides):
-    base = {
-        "id": "sc-1",
-        "title": "  Song  ",
-        "user": {"username": "DJ Artist"},
-        "publisher_metadata": {"isrc": "US1234567890", "explicit": False},
-    }
-    base.update(overrides)
-    return base
-
-
 # ---------------------------------------------------------------------------
 # TrackInfo dataclass
 # ---------------------------------------------------------------------------
@@ -274,40 +263,6 @@ def test_from_deezer_explicit():
 
 
 # ---------------------------------------------------------------------------
-# TrackMetadata.from_soundcloud
-# ---------------------------------------------------------------------------
-
-
-def test_from_soundcloud_basic():
-    meta = TrackMetadata.from_soundcloud(_album(), _soundcloud_resp())
-    assert meta.title == "Song"
-    assert meta.artist == "DJ Artist"
-    assert meta.tracknumber == 1
-    assert meta.discnumber == 0
-    assert meta.isrc == "US1234567890"
-
-
-def test_from_soundcloud_explicit():
-    resp = _soundcloud_resp(publisher_metadata={"isrc": "X", "explicit": True})
-    meta = TrackMetadata.from_soundcloud(_album(), resp)
-    assert meta.info.explicit is True
-
-
-def test_from_soundcloud_strips_title_whitespace():
-    resp = _soundcloud_resp(title="  Spaces  ")
-    meta = TrackMetadata.from_soundcloud(_album(), resp)
-    assert meta.title == "Spaces"
-
-
-def test_from_soundcloud_no_publisher_metadata():
-    resp = _soundcloud_resp()
-    del resp["publisher_metadata"]
-    meta = TrackMetadata.from_soundcloud(_album(), resp)
-    assert meta.isrc is None
-    assert meta.info.explicit is False
-
-
-# ---------------------------------------------------------------------------
 # TrackMetadata.from_tidal
 # ---------------------------------------------------------------------------
 
@@ -436,11 +391,6 @@ def test_from_resp_dispatches_qobuz():
 
 def test_from_resp_dispatches_tidal():
     meta = TrackMetadata.from_resp(_album(), "tidal", _tidal_resp())
-    assert meta.title == "Song"
-
-
-def test_from_resp_dispatches_soundcloud():
-    meta = TrackMetadata.from_resp(_album(), "soundcloud", _soundcloud_resp())
     assert meta.title == "Song"
 
 
