@@ -1,6 +1,7 @@
 """Failures that must not cost the user a file, a config or a cached request."""
 
 import asyncio
+import logging
 import os
 import stat
 from unittest.mock import MagicMock
@@ -93,6 +94,14 @@ def user_config(tmp_path):
     return path
 
 
+@pytest.fixture
+def _quiet():
+    """See the identical fixture in test_cli_repair.py."""
+    logging.disable(logging.CRITICAL)
+    yield
+    logging.disable(logging.NOTSET)
+
+
 def _set_version(path, version):
     toml = tomlkit.parse(path.read_text())
     toml["misc"]["version"] = version
@@ -102,6 +111,7 @@ def _set_version(path, version):
 
 
 # 2.10 is newer than 2.2: versions are not compared as text.
+@pytest.mark.usefixtures("_quiet")
 @pytest.mark.parametrize("version", ["9.9.9", "2.10.0"])
 def test_a_newer_config_is_left_alone(user_config, version, monkeypatch):
     before = _set_version(user_config, version)
