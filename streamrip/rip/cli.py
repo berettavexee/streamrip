@@ -4,6 +4,8 @@ import logging
 import os
 import shutil
 import subprocess
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from functools import wraps
 from typing import Any
 
@@ -25,6 +27,7 @@ from ..console import console
 from ..media.repair import RepairTransaction
 from ..qobuz_backfill import BackfillError, build_backfill_plan, execute_plan
 from ..utils.csv_input import CsvParseError
+from ..utils.ssl_utils import print_ssl_error_help
 from .logging_setup import setup_logging
 from .main import Main
 from .update_check import latest_streamrip_version, print_update_notice
@@ -50,6 +53,97 @@ def _exit_on_failures(ctx: click.Context, main: Main) -> None:
     """
     if main.failures:
         ctx.exit(EXIT_ITEMS_FAILED)
+
+
+def _config(ctx: click.Context, exit_code: int = 1) -> Config:
+    """Return the config that `rip` loaded, or end the command without one.
+
+    Args:
+        ctx: The command's context.
+        exit_code: Exit code when the config is unusable. The user has already
+            been told why.
+
+    Returns:
+        The config.
+
+    Raises:
+        click.exceptions.Exit: When there is no usable config.
+    """
+    config = ctx.obj["config"]
+    if config is None:
+        ctx.exit(exit_code)
+    return config
+
+
+@asynccontextmanager
+async def _open_main(ctx: click.Context, config: Config) -> AsyncIterator[Main]:
+    """Open a session, and explain a certificate error instead of crashing.
+
+    Args:
+        ctx: The command's context.
+        config: The config, saved at the end if the session modified it.
+
+    Yields:
+        The session.
+    """
+    try:
+        with config:
+            async with Main(config) as main:
+                yield main
+    except aiohttp.ClientConnectorCertificateError as e:
+        console.print(f"[red]SSL Certificate verification error: {e}[/red]")
+        print_ssl_error_help()
+        ctx.exit(1)
+
+
+@asynccontextmanager
+async def _download_session(
+    ctx: click.Context, config: Config, check_updates: bool = False
+) -> AsyncIterator[Main]:
+    """Download everything that the body of the ``async with`` adds.
+
+    Args:
+        ctx: The command's context.
+        config: The config.
+        check_updates: Look for an update meanwhile, if the config allows it.
+
+    Yields:
+        The session to add items to.
+
+    Raises:
+        click.exceptions.Exit: With ``EXIT_ITEMS_FAILED``, if anything failed.
+    """
+    version_check = None
+    if check_updates and config.session.misc.check_for_updates:
+        version_check = asyncio.create_task(
+            latest_streamrip_version(verify_ssl=config.session.downloads.verify_ssl)
+        )
+
+    async with _open_main(ctx, config) as main:
+        # No try: when adding the items fails, nothing must be downloaded.
+        yield main  # ruff: ignore[fallible-context-manager]
+        await main.resolve()
+        await main.rip()
+
+    if version_check is not None:
+        await print_update_notice(version_check)
+    _exit_on_failures(ctx, main)
+
+
+def _override_matching_sources(
+    config: Config, source: str | None, fallback_source: str | None
+) -> None:
+    """Apply the options that say where to look for the tracks of a list.
+
+    Args:
+        config: The config, of which only the session copy is changed.
+        source: The main source, or ``None`` to keep the configured one.
+        fallback_source: Same for the second source.
+    """
+    if source is not None:
+        config.session.lastfm.source = source
+    if fallback_source is not None:
+        config.session.lastfm.fallback_source = fallback_source
 
 
 def coro(f):
@@ -251,39 +345,8 @@ async def url(ctx, urls):
     SoundCloud:
       https://soundcloud.com/artist/track
     """
-    if ctx.obj["config"] is None:
-        ctx.exit(1)
-
-    try:
-        with ctx.obj["config"] as cfg:
-            cfg: Config
-            updates = cfg.session.misc.check_for_updates
-            if updates:
-                # Run in background
-                version_coro = asyncio.create_task(
-                    latest_streamrip_version(
-                        verify_ssl=cfg.session.downloads.verify_ssl
-                    )
-                )
-            else:
-                version_coro = None
-
-            async with Main(cfg) as main:
-                await main.add_all(urls)
-                await main.resolve()
-                await main.rip()
-
-            if version_coro is not None:
-                await print_update_notice(version_coro)
-
-            _exit_on_failures(ctx, main)
-
-    except aiohttp.ClientConnectorCertificateError as e:
-        from ..utils.ssl_utils import print_ssl_error_help
-
-        console.print(f"[red]SSL Certificate verification error: {e}[/red]")
-        print_ssl_error_help()
-        ctx.exit(1)
+    async with _download_session(ctx, _config(ctx), check_updates=True) as main:
+        await main.add_all(urls)
 
 
 @rip.command()
@@ -301,47 +364,33 @@ async def file(ctx, path):
 
         rip file urls.txt
     """
-    if ctx.obj["config"] is None:
-        ctx.exit(1)
-    try:
-        with ctx.obj["config"] as cfg:
-            async with Main(cfg) as main:
-                async with aiofiles.open(path, "r") as f:
-                    content = await f.read()
-                    try:
-                        items: Any = json.loads(content)
-                        loaded = True
-                    except json.JSONDecodeError:
-                        items = content.split()
-                        loaded = False
-                if loaded:
-                    console.print(
-                        f"Detected json file. Loading [yellow]{len(items)}[/yellow] items"
-                    )
-                    await main.add_all_by_id(
-                        [(i["source"], i["media_type"], i["id"]) for i in items]
-                    )
-                else:
-                    s = set(items)
-                    if len(s) < len(items):
-                        console.print(
-                            f"Found [orange]{len(items) - len(s)}[/orange] repeated URLs!"
-                        )
-                        items = list(s)
-                    console.print(
-                        f"Detected list of urls. Loading [yellow]{len(items)}[/yellow] items"
-                    )
-                    await main.add_all(items)
-
-                await main.resolve()
-                await main.rip()
-            _exit_on_failures(ctx, main)
-    except aiohttp.ClientConnectorCertificateError as e:
-        from ..utils.ssl_utils import print_ssl_error_help
-
-        console.print(f"[red]SSL Certificate verification error: {e}[/red]")
-        print_ssl_error_help()
-        ctx.exit(1)
+    async with _download_session(ctx, _config(ctx)) as main:
+        async with aiofiles.open(path, "r") as f:
+            content = await f.read()
+        try:
+            items: Any = json.loads(content)
+            loaded = True
+        except json.JSONDecodeError:
+            items = content.split()
+            loaded = False
+        if loaded:
+            console.print(
+                f"Detected json file. Loading [yellow]{len(items)}[/yellow] items"
+            )
+            await main.add_all_by_id(
+                [(i["source"], i["media_type"], i["id"]) for i in items]
+            )
+        else:
+            s = set(items)
+            if len(s) < len(items):
+                console.print(
+                    f"Found [orange]{len(items) - len(s)}[/orange] repeated URLs!"
+                )
+                items = list(s)
+            console.print(
+                f"Detected list of urls. Loading [yellow]{len(items)}[/yellow] items"
+            )
+            await main.add_all(items)
 
 
 @rip.command()
@@ -373,8 +422,7 @@ async def verify(ctx, path, json_path, workers):
     STREAMINFO signature. Missing tags or covers are warnings, not corruption.
     Exit codes: 0 = no errors, 1 = verification failures, 2 = invalid environment.
     """
-    if ctx.obj["config"] is None:
-        ctx.exit(2)
+    _config(ctx, exit_code=2)
     try:
         report = await verify_directory(path, workers=workers)
     except VerifyEnvironmentError as exc:
@@ -423,9 +471,7 @@ async def qobuz_backfill(ctx, album, dry_run):
     from .streamrip-qobuz.json in the folder selected by the global --folder.
     Audio files are never renamed, retagged, converted or deleted.
     """
-    config = ctx.obj["config"]
-    if config is None:
-        ctx.exit(1)
+    config = _config(ctx)
     # Without --folder this is the root of the library, where one album's
     # booklets and sidecar do not belong.
     folder, library = await asyncio.to_thread(
@@ -444,42 +490,41 @@ async def qobuz_backfill(ctx, album, dry_run):
         ctx.exit(1)
     if dry_run:
         config.session.cli.dry_run = True
-    with config as cfg:
-        async with Main(cfg) as main:
-            client = await main.get_logged_in_client("qobuz")
-            try:
-                plan = await build_backfill_plan(
-                    client,
-                    cfg.session.downloads.folder,
-                    album,
-                    dry_run=cfg.session.cli.dry_run,
-                )
-            except BackfillError as exc:
-                console.print(str(exc), style="red", markup=False)
-                ctx.exit(1)
-            for line in plan.lines():
-                console.print(line, markup=False)
-            if plan.dry_run:
-                return
-            try:
-                result = await execute_plan(client, plan)
-            except BackfillError as exc:
-                console.print(str(exc), style="red", markup=False)
-                ctx.exit(1)
-            for error in result.errors:
-                console.print(error, style="red", markup=False)
-            if result.sidecar_written:
-                console.print(
-                    f"Sidecar written: {plan.sidecar_path}", style="cyan", markup=False
-                )
-            console.print(
-                f"Backfill complete: {len(result.downloaded)} booklet(s) downloaded, "
-                f"{len(result.skipped)} item(s) skipped, "
-                f"{len(result.errors)} error(s).",
-                style="red" if result.errors else "green",
+    async with _open_main(ctx, config) as main:
+        client = await main.get_logged_in_client("qobuz")
+        try:
+            plan = await build_backfill_plan(
+                client,
+                config.session.downloads.folder,
+                album,
+                dry_run=config.session.cli.dry_run,
             )
-            if result.errors:
-                ctx.exit(1)
+        except BackfillError as exc:
+            console.print(str(exc), style="red", markup=False)
+            ctx.exit(1)
+        for line in plan.lines():
+            console.print(line, markup=False)
+        if plan.dry_run:
+            return
+        try:
+            result = await execute_plan(client, plan)
+        except BackfillError as exc:
+            console.print(str(exc), style="red", markup=False)
+            ctx.exit(1)
+        for error in result.errors:
+            console.print(error, style="red", markup=False)
+        if result.sidecar_written:
+            console.print(
+                f"Sidecar written: {plan.sidecar_path}", style="cyan", markup=False
+            )
+        console.print(
+            f"Backfill complete: {len(result.downloaded)} booklet(s) downloaded, "
+            f"{len(result.skipped)} item(s) skipped, "
+            f"{len(result.errors)} error(s).",
+            style="red" if result.errors else "green",
+        )
+        if result.errors:
+            ctx.exit(1)
 
 
 @rip.group()
@@ -551,9 +596,7 @@ def database_browse(ctx, table):
     """
     from rich.table import Table
 
-    if ctx.obj["config"] is None:
-        ctx.exit(1)
-    cfg: Config = ctx.obj["config"]
+    cfg = _config(ctx)
 
     if table.lower() == "downloads":
         downloads = db.Downloads(cfg.session.database.downloads_path, read_only=True)
@@ -605,9 +648,7 @@ def database_clear(ctx, table, yes):
 
         * all: both
     """
-    if ctx.obj["config"] is None:
-        ctx.exit(1)
-    cfg: Config = ctx.obj["config"]
+    cfg = _config(ctx)
 
     choice = table.lower()
     dry_run = cfg.session.cli.dry_run
@@ -661,72 +702,68 @@ async def repair(ctx, yes, flat):
     they rejoin the album they went missing from. Pass --flat to drop them in
     the download folder instead.
     """
-    if ctx.obj["config"] is None:
-        ctx.exit(1)
-
-    if not ctx.obj["config"].session.database.downloads_enabled:
+    cfg = _config(ctx)
+    if not cfg.session.database.downloads_enabled:
         raise click.UsageError(
             "repair needs the downloads database to know which items succeed. "
             "Run it without --no-db, and with downloads_enabled = true in the config."
         )
 
-    with ctx.obj["config"] as cfg:
-        cfg: Config
-        # A repaired track is almost always one track missing from an album
-        # that was otherwise downloaded, so it belongs in that album's folder
-        # rather than loose in the download root. Only the in-memory session
-        # copy is touched; config.toml is left alone.
-        if not flat:
-            cfg.session.filepaths.add_singles_to_folder = True
+    # A repaired track is almost always one track missing from an album
+    # that was otherwise downloaded, so it belongs in that album's folder
+    # rather than loose in the download root. Only the in-memory session
+    # copy is touched; config.toml is left alone.
+    if not flat:
+        cfg.session.filepaths.add_singles_to_folder = True
 
-        # Without it, Main would neither clear nor record failures.
-        cfg.session.database.failed_downloads_enabled = True
+    # Without it, Main would neither clear nor record failures.
+    cfg.session.database.failed_downloads_enabled = True
 
-        # A dry run works on copies in memory, which can be changed freely.
-        dry_run = cfg.session.cli.dry_run
-        c = cfg.session.database
-        failed_db = db.Failed(c.failed_downloads_path, read_only=dry_run)
-        downloads_db = db.Downloads(c.downloads_path, read_only=dry_run)
-        failed_items = failed_db.all()
+    # A dry run works on copies in memory, which can be changed freely.
+    dry_run = cfg.session.cli.dry_run
+    c = cfg.session.database
+    failed_db = db.Failed(c.failed_downloads_path, read_only=dry_run)
+    downloads_db = db.Downloads(c.downloads_path, read_only=dry_run)
+    failed_items = failed_db.all()
 
-        if not failed_items:
-            console.print("[green]No failed downloads to repair!")
-            return
+    if not failed_items:
+        console.print("[green]No failed downloads to repair!")
+        return
 
-        console.print(f"Found [yellow]{len(failed_items)}[/yellow] failed download(s).")
-        if not yes and not Confirm.ask("Retry them now?"):
-            console.print("[green]Repair aborted")
-            return
+    console.print(f"Found [yellow]{len(failed_items)}[/yellow] failed download(s).")
+    if not yes and not Confirm.ask("Retry them now?"):
+        console.print("[green]Repair aborted")
+        return
 
-        database = db.Database(downloads_db, failed_db)
-        repairs = RepairTransaction(database)
-        try:
-            repairs.begin(failed_items)
-            async with Main(cfg) as main:
-                # A dry run works on copies in memory: Main's own would still
-                # have the marks that begin() removed.
-                main.database = database
-                await main.add_all_by_id(failed_items)
-                await main.resolve()
-                await main.rip()
-        finally:
-            repaired = repairs.finish()
+    database = db.Database(downloads_db, failed_db)
+    repairs = RepairTransaction(database)
+    try:
+        repairs.begin(failed_items)
+        async with _open_main(ctx, cfg) as main:
+            # A dry run works on copies in memory: Main's own would still
+            # have the marks that begin() removed.
+            main.database = database
+            await main.add_all_by_id(failed_items)
+            await main.resolve()
+            await main.rip()
+    finally:
+        repaired = repairs.finish()
 
-        if dry_run:
-            # Nothing is downloaded, so no failure can be cleared: only the
-            # items that cannot be resolved tell something.
-            _exit_on_failures(ctx, main)
-            return
-
-        console.print(f"[green]Repaired {repaired}/{len(failed_items)} item(s).")
-        if repaired < len(failed_items):
-            console.print(
-                f"[yellow]{len(failed_items) - repaired} item(s) failed again "
-                "and are still logged. Run [bold]rip repair[/bold] to try again."
-            )
-            ctx.exit(EXIT_ITEMS_FAILED)
-        # An album is repaired once processed, even if some of its tracks failed.
+    if dry_run:
+        # Nothing is downloaded, so no failure can be cleared: only the
+        # items that cannot be resolved tell something.
         _exit_on_failures(ctx, main)
+        return
+
+    console.print(f"[green]Repaired {repaired}/{len(failed_items)} item(s).")
+    if repaired < len(failed_items):
+        console.print(
+            f"[yellow]{len(failed_items) - repaired} item(s) failed again "
+            "and are still logged. Run [bold]rip repair[/bold] to try again."
+        )
+        ctx.exit(EXIT_ITEMS_FAILED)
+    # An album is repaired once processed, even if some of its tracks failed.
+    _exit_on_failures(ctx, main)
 
 
 @rip.command()
@@ -761,24 +798,19 @@ async def search(ctx, first, output_file, num_results, source, media_type, query
 
         rip search qobuz album 'rumours'
     """
-    if ctx.obj["config"] is None:
-        ctx.exit(1)
+    config = _config(ctx)
     if first and output_file:
         console.print("Cannot choose --first and --output-file!")
         return
-    with ctx.obj["config"] as cfg:
-        async with Main(cfg) as main:
-            if first:
-                await main.search_take_first(source, media_type, query)
-            elif output_file:
-                await main.search_output_file(
-                    source, media_type, query, output_file, num_results
-                )
-            else:
-                await main.search_interactive(source, media_type, query)
-            await main.resolve()
-            await main.rip()
-        _exit_on_failures(ctx, main)
+    async with _download_session(ctx, config) as main:
+        if first:
+            await main.search_take_first(source, media_type, query)
+        elif output_file:
+            await main.search_output_file(
+                source, media_type, query, output_file, num_results
+            )
+        else:
+            await main.search_interactive(source, media_type, query)
 
 
 @rip.command()
@@ -802,22 +834,14 @@ async def csv(ctx, source, fallback_source, path):
     milliseconds (duration_ms). Comma, semicolon and tab delimiters are
     supported. Matching uses the [lastfm] source, fallback and min_score config.
     """
-    config = ctx.obj["config"]
-    if config is None:
-        ctx.exit(1)
-    if source is not None:
-        config.session.lastfm.source = source
-    if fallback_source is not None:
-        config.session.lastfm.fallback_source = fallback_source
-    with config as cfg:
-        async with Main(cfg) as main:
-            try:
-                await main.resolve_csv(path)
-            except CsvParseError as exc:
-                console.print(str(exc), style="red")
-                ctx.exit(1)
-            await main.rip()
-        _exit_on_failures(ctx, main)
+    config = _config(ctx)
+    _override_matching_sources(config, source, fallback_source)
+    async with _download_session(ctx, config) as main:
+        try:
+            await main.resolve_csv(path)
+        except CsvParseError as exc:
+            console.print(str(exc), style="red")
+            ctx.exit(1)
 
 
 @rip.command()
@@ -832,18 +856,10 @@ async def csv(ctx, source, fallback_source, path):
 @coro
 async def lastfm(ctx, source, fallback_source, url):
     """Download tracks from a last.fm playlist."""
-    config = ctx.obj["config"]
-    if config is None:
-        ctx.exit(1)
-    if source is not None:
-        config.session.lastfm.source = source
-    if fallback_source is not None:
-        config.session.lastfm.fallback_source = fallback_source
-    with config as cfg:
-        async with Main(cfg) as main:
-            await main.resolve_lastfm(url)
-            await main.rip()
-        _exit_on_failures(ctx, main)
+    config = _config(ctx)
+    _override_matching_sources(config, source, fallback_source)
+    async with _download_session(ctx, config) as main:
+        await main.resolve_lastfm(url)
 
 
 @rip.command()
@@ -854,14 +870,8 @@ async def lastfm(ctx, source, fallback_source, url):
 @coro
 async def id(ctx, source, media_type, id):
     """Download an item by ID."""
-    if ctx.obj["config"] is None:
-        ctx.exit(1)
-    with ctx.obj["config"] as cfg:
-        async with Main(cfg) as main:
-            await main.add_by_id(source, media_type, id)
-            await main.resolve()
-            await main.rip()
-        _exit_on_failures(ctx, main)
+    async with _download_session(ctx, _config(ctx)) as main:
+        await main.add_by_id(source, media_type, id)
 
 
 if __name__ == "__main__":

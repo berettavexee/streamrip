@@ -3,9 +3,11 @@
 import asyncio
 import logging
 import os
+import ssl
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 from click.testing import CliRunner
 
@@ -465,3 +467,64 @@ def test_the_exit_code_tells_whether_everything_succeeded(
     assert result.exit_code == code, result.output
     summary = str(console.print.call_args.args[0])
     assert ("1 errors" in summary) is (code == 3)
+
+
+@pytest.mark.usefixtures("_quiet")
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        (cli.url, ["https://www.deezer.com/track/1"]),
+        (cli.file, ["LIST"]),
+        (cli.search, ["deezer", "track", "x"]),
+        (cli.csv, ["LIST"]),
+        (cli.lastfm, ["https://www.last.fm/x"]),
+        (cli.id, ["deezer", "track", "1"]),
+        (cli.repair, ["--yes"]),
+        (cli.qobuz_backfill, ["1"]),
+    ],
+)
+def test_every_command_explains_a_certificate_error(
+    config, monkeypatch, tmp_path, command, args
+):
+    """Only `url` and `file` did; the others ended in a traceback."""
+    path = tmp_path / "list.txt"
+    path.write_text("https://www.deezer.com/track/1")
+    config.session.misc.check_for_updates = False
+    config.session.downloads.folder = str(tmp_path / "album")
+    db.Failed(config.session.database.failed_downloads_path).add(
+        ("deezer", "track", "1")
+    )
+    error = aiohttp.ClientConnectorCertificateError(MagicMock(), ssl.SSLError("bad"))
+    login = AsyncMock(side_effect=error)
+    monkeypatch.setattr(Main, "get_logged_in_client", login)
+    console = MagicMock()
+    monkeypatch.setattr(cli, "console", console)
+    args = [str(path) if arg == "LIST" else arg for arg in args]
+
+    result = CliRunner().invoke(command, args, obj={"config": config})
+
+    login.assert_awaited()
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)  # not a traceback
+    assert "--no-ssl-verify" in result.output
+    assert "SSL Certificate" in console.print.call_args.args[0]
+
+
+@pytest.mark.usefixtures("_quiet")
+@pytest.mark.parametrize("latest", ["999.0.0", "0.0.1"])
+def test_an_update_is_announced_even_when_an_item_fails(config, monkeypatch, latest):
+    """After the summary, and before the exit code ends the command."""
+    config.session.misc.check_for_updates = True
+    console = MagicMock()
+    monkeypatch.setattr("streamrip.rip.main.console", console)
+    monkeypatch.setattr("streamrip.rip.update_check.console", console)
+    check = AsyncMock(return_value=(latest, "notes"))
+    monkeypatch.setattr(cli, "latest_streamrip_version", check)
+
+    result = CliRunner().invoke(cli.url, ["not-a-url"], obj={"config": config})
+
+    assert result.exit_code == 3
+    printed = [str(c.args[0]) for c in console.print.call_args_list]
+    announced = [i for i, text in enumerate(printed) if "is available" in text]
+    summary = next(i for i, text in enumerate(printed) if "1 errors" in text)
+    assert announced == ([summary + 1] if latest == "999.0.0" else [])
