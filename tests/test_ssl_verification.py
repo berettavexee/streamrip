@@ -203,9 +203,8 @@ async def test_latest_streamrip_version_creates_session():
         mock_session_instance.__aenter__.return_value = mock_session_instance
 
         mock_context_manager = AsyncMock()
-        mock_context_manager.__aenter__.return_value.json.return_value = {
-            "info": {"version": "1.0.0"}
-        }
+        response = MagicMock(json=AsyncMock(return_value={"tag_name": "v1.0.0"}))
+        mock_context_manager.__aenter__.return_value = response
         mock_session_instance.get = MagicMock(return_value=mock_context_manager)
 
         # Make sure the test doesn't actually wait

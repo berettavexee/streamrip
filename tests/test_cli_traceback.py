@@ -61,6 +61,7 @@ def test_update_notice_does_not_replace_the_fork_with_upstream():
     notice = _update_notice("9.9.9")
 
     assert "9.9.9" in notice
-    assert "git+https://github.com/berettavexee/streamrip.git@dev" in notice
-    assert "uv tool upgrade streamrip" in notice
+    source = "git+https://github.com/berettavexee/streamrip.git@v9.9.9"
+    assert f"uv tool install {source}" in notice
+    assert f"pip3 install --upgrade {source}" in notice
     assert "install streamrip" not in notice
