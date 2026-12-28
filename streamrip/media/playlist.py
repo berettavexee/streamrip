@@ -46,7 +46,7 @@ class PendingPlaylistTrack(Pending):
     db: Database
 
     async def resolve(self) -> Track | None:
-        if self.db.downloaded(self.id):
+        if self.db.downloaded(self.client.source, self.id):
             logger.info(f"Track ({self.id}) already logged in database. Skipping.")
             return None
         # As in PendingTrack/PendingSingle: record the failure, don't just log
@@ -109,13 +109,18 @@ class PendingPlaylistTrack(Pending):
             # track again. (Fix from Stensel8/streamrip, review of #36.)
             meta.info.id = self.id
         else:
-            embedded_cover_path = await download_embed_cover(
-                self.client.session,
-                self.folder,
-                album.covers,
-                self.config.session.artwork,
-                for_playlist=True,
-            )
+            try:
+                embedded_cover_path = await download_embed_cover(
+                    self.client.session,
+                    self.folder,
+                    album.covers,
+                    self.config.session.artwork,
+                    for_playlist=True,
+                )
+            except Exception as e:
+                logger.error(f"Error fetching the cover of track {self.id}: {e}")
+                self.db.set_failed(self.client.source, "track", self.id)
+                return None
 
         c = self.config.session.metadata
         if c.renumber_playlist_tracks:
@@ -272,12 +277,14 @@ class PendingPlaylist(Pending):
             logger.error(
                 f"Playlist {self.id} not available to stream on {self.client.source} ({e})",
             )
+            self.db.record_error(self.client.source, "playlist", self.id)
             return None
 
         try:
             meta = PlaylistMetadata.from_resp(resp, self.client.source)
         except Exception as e:
             logger.error(f"Error creating playlist: {e}")
+            self.db.record_error(self.client.source, "playlist", self.id)
             return None
         name = meta.name
         parent = self.config.session.downloads.folder
@@ -369,6 +376,7 @@ class PendingLastfmPlaylist(Pending):
             playlist_title, titles_artists = await self._parse_playlist()
         except _LastfmConfigError as e:
             logger.error("%s", e)
+            self.db.record_error(self._LABEL, "playlist", self.lastfm_url)
             return None
         except Exception as e:
             logger.error(
@@ -377,6 +385,7 @@ class PendingLastfmPlaylist(Pending):
                 self.lastfm_url,
                 e,
             )
+            self.db.record_error(self._LABEL, "playlist", self.lastfm_url)
             if self._RAISE_PARSE_ERRORS:
                 raise
             return None

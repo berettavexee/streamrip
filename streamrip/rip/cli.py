@@ -17,7 +17,13 @@ from rich.prompt import Confirm
 from rich.traceback import install
 
 from .. import __version__, db
-from ..config import DEFAULT_CONFIG_PATH, Config, OutdatedConfigError, set_user_defaults
+from ..config import (
+    DEFAULT_CONFIG_PATH,
+    Config,
+    NewerConfigError,
+    OutdatedConfigError,
+    set_user_defaults,
+)
 from ..console import console
 from ..qobuz_backfill import BackfillError, build_backfill_plan, execute_plan
 from ..utils.csv_input import CsvParseError
@@ -53,6 +59,25 @@ def _update_notice(latest_version: str) -> str:
         f"  [white][bold]{FORK_PIP_UPGRADE_COMMAND}[/bold][/white] "
         "if you installed it with pip.[/green]\n"
     )
+
+
+# Exit code of a run that went to its end, but not every item succeeded. It is
+# not 1, so that a script can tell it from a crash or an unusable config.
+EXIT_ITEMS_FAILED = 3
+
+
+def _exit_on_failures(ctx: click.Context, main: Main) -> None:
+    """End the command with a non-zero code when an item failed.
+
+    Args:
+        ctx: The command's context.
+        main: The finished session.
+
+    Raises:
+        click.exceptions.Exit: With ``EXIT_ITEMS_FAILED``, if anything failed.
+    """
+    if main.failures:
+        ctx.exit(EXIT_ITEMS_FAILED)
 
 
 def coro(f):
@@ -216,8 +241,15 @@ def rip(
     except OutdatedConfigError as e:
         console.print(e)
         console.print("Auto-updating config file...")
-        Config.update_file(config_path)
+        backup = Config.update_file(config_path)
+        if backup is not None:
+            console.print(f"Previous config saved to [bold cyan]{backup}[/bold cyan]")
         c = Config(config_path)
+    except NewerConfigError as e:
+        # Not the generic message below: resetting would lose the config.
+        console.print(f"[red]{e}[/red]")
+        ctx.obj["config"] = None
+        return
     except Exception as e:
         console.print(
             f"Error loading config from [bold cyan]{config_path}[/bold cyan]: {e}\n"
@@ -294,7 +326,7 @@ async def url(ctx, urls):
       https://soundcloud.com/artist/track
     """
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
 
     try:
         with ctx.obj["config"] as cfg:
@@ -329,11 +361,14 @@ async def url(ctx, urls):
 
                     console.print(Markdown(notes))
 
+            _exit_on_failures(ctx, main)
+
     except aiohttp.ClientConnectorCertificateError as e:
         from ..utils.ssl_utils import print_ssl_error_help
 
         console.print(f"[red]SSL Certificate verification error: {e}[/red]")
         print_ssl_error_help()
+        ctx.exit(1)
 
 
 @rip.command()
@@ -352,7 +387,7 @@ async def file(ctx, path):
         rip file urls.txt
     """
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
     try:
         with ctx.obj["config"] as cfg:
             async with Main(cfg) as main:
@@ -385,11 +420,13 @@ async def file(ctx, path):
 
                 await main.resolve()
                 await main.rip()
+            _exit_on_failures(ctx, main)
     except aiohttp.ClientConnectorCertificateError as e:
         from ..utils.ssl_utils import print_ssl_error_help
 
         console.print(f"[red]SSL Certificate verification error: {e}[/red]")
         print_ssl_error_help()
+        ctx.exit(1)
 
 
 @rip.command()
@@ -600,13 +637,14 @@ def database_browse(ctx, table):
     from rich.table import Table
 
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
     cfg: Config = ctx.obj["config"]
 
     if table.lower() == "downloads":
         downloads = db.Downloads(cfg.session.database.downloads_path)
         t = Table(title="Downloads database")
         t.add_column("Row")
+        t.add_column("Source")
         t.add_column("ID")
         for i, row in enumerate(downloads.all()):
             t.add_row(f"{i:02}", *row)
@@ -615,6 +653,7 @@ def database_browse(ctx, table):
     elif table.lower() == "failed":
         failed = db.Failed(cfg.session.database.failed_downloads_path)
         t = Table(title="Failed downloads database")
+        t.add_column("Row")
         t.add_column("Source")
         t.add_column("Media Type")
         t.add_column("ID")
@@ -652,7 +691,7 @@ def database_clear(ctx, table, yes):
         * all: both
     """
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
     cfg: Config = ctx.obj["config"]
 
     choice = table.lower()
@@ -708,7 +747,13 @@ async def repair(ctx, yes, flat):
     the download folder instead.
     """
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
+
+    if not ctx.obj["config"].session.database.downloads_enabled:
+        raise click.UsageError(
+            "repair needs the downloads database to know which items succeed. "
+            "Run it without --no-db, and with downloads_enabled = true in the config."
+        )
 
     with ctx.obj["config"] as cfg:
         cfg: Config
@@ -718,6 +763,9 @@ async def repair(ctx, yes, flat):
         # copy is touched; config.toml is left alone.
         if not flat:
             cfg.session.filepaths.add_singles_to_folder = True
+
+        # Without it, Main would neither clear nor record failures.
+        cfg.session.database.failed_downloads_enabled = True
 
         failed_db = db.Failed(cfg.session.database.failed_downloads_path)
         downloads_db = db.Downloads(cfg.session.database.downloads_path)
@@ -732,29 +780,44 @@ async def repair(ctx, yes, flat):
             console.print("[green]Repair aborted")
             return
 
-        # An item should never be in both tables, but older versions could mark
-        # one downloaded even after it failed. Clear that stale state, or
-        # resolve() would skip the retry as already-downloaded.
-        for _source, _media_type, item_id in failed_items:
-            downloads_db.remove(id=item_id)
-
-        async with Main(cfg) as main:
-            await main.add_all_by_id(failed_items)
-            await main.resolve()
-            await main.rip()
-
-        # Nothing in the pipeline clears the failed table, so success cannot be
-        # detected by diffing it. Rely instead on the invariant Track upholds:
-        # set_downloaded() is only reached through postprocess(), which a failed
-        # download never reaches. An item in the downloads table now is one that
-        # just succeeded.
-        repaired = [
-            item_id
-            for _, _, item_id in failed_items
-            if downloads_db.contains(id=item_id)
+        # A track can be in both tables: older versions marked one downloaded
+        # even after it failed, and did not clear the failure of one that
+        # succeeded later. Unmark it, or resolve() would skip the retry. Rows
+        # from before sources were stored count for every service.
+        marked = [
+            (row_source, item_id)
+            for source, media_type, item_id in failed_items
+            if media_type == "track"
+            for row_source in (source, db.UNKNOWN_SOURCE)
+            if downloads_db.contains(source=row_source, id=item_id)
         ]
-        for item_id in repaired:
-            failed_db.remove(id=item_id)
+        for source, item_id in marked:
+            downloads_db.remove(source=source, id=item_id)
+
+        try:
+            async with Main(cfg) as main:
+                await main.add_all_by_id(failed_items)
+                await main.resolve()
+                await main.rip()
+        finally:
+            # The run clears the failure of what succeeds: a track once it is
+            # downloaded and tagged, an album once it resolves (its tracks then
+            # record their own failures).
+            repaired = [
+                (source, media_type, item_id)
+                for source, media_type, item_id in failed_items
+                if not failed_db.contains(
+                    source=source, media_type=media_type, id=item_id
+                )
+            ]
+            # The file of a track that failed again may well be there from an
+            # earlier success, and a row without a source may stand for another
+            # service: put everything back. Rows already there are kept as is.
+            for row in marked:
+                downloads_db.add(row)
+
+        if cfg.session.cli.dry_run:
+            return
 
         console.print(f"[green]Repaired {len(repaired)}/{len(failed_items)} item(s).")
         if len(repaired) < len(failed_items):
@@ -762,6 +825,7 @@ async def repair(ctx, yes, flat):
                 f"[yellow]{len(failed_items) - len(repaired)} item(s) failed again "
                 "and are still logged. Run [bold]rip repair[/bold] to try again."
             )
+        _exit_on_failures(ctx, main)
 
 
 @rip.command()
@@ -797,7 +861,7 @@ async def search(ctx, first, output_file, num_results, source, media_type, query
         rip search qobuz album 'rumours'
     """
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
     if first and output_file:
         console.print("Cannot choose --first and --output-file!")
         return
@@ -813,6 +877,7 @@ async def search(ctx, first, output_file, num_results, source, media_type, query
                 await main.search_interactive(source, media_type, query)
             await main.resolve()
             await main.rip()
+        _exit_on_failures(ctx, main)
 
 
 @rip.command()
@@ -838,7 +903,7 @@ async def csv(ctx, source, fallback_source, path):
     """
     config = ctx.obj["config"]
     if config is None:
-        return
+        ctx.exit(1)
     if source is not None:
         config.session.lastfm.source = source
     if fallback_source is not None:
@@ -851,6 +916,7 @@ async def csv(ctx, source, fallback_source, path):
                 console.print(str(exc), style="red")
                 ctx.exit(1)
             await main.rip()
+        _exit_on_failures(ctx, main)
 
 
 @rip.command()
@@ -867,7 +933,7 @@ async def lastfm(ctx, source, fallback_source, url):
     """Download tracks from a last.fm playlist."""
     config = ctx.obj["config"]
     if config is None:
-        return
+        ctx.exit(1)
     if source is not None:
         config.session.lastfm.source = source
     if fallback_source is not None:
@@ -876,6 +942,7 @@ async def lastfm(ctx, source, fallback_source, url):
         async with Main(cfg) as main:
             await main.resolve_lastfm(url)
             await main.rip()
+        _exit_on_failures(ctx, main)
 
 
 @rip.command()
@@ -887,12 +954,13 @@ async def lastfm(ctx, source, fallback_source, url):
 async def id(ctx, source, media_type, id):
     """Download an item by ID."""
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
     with ctx.obj["config"] as cfg:
         async with Main(cfg) as main:
             await main.add_by_id(source, media_type, id)
             await main.resolve()
             await main.rip()
+        _exit_on_failures(ctx, main)
 
 
 async def latest_streamrip_version(verify_ssl: bool = True) -> tuple[str, str | None]:

@@ -4,10 +4,17 @@ import logging
 import os
 import sqlite3
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import ClassVar
 
 logger = logging.getLogger("streamrip")
+
+# Stamped in each database file (PRAGMA user_version). 0: rows identified by
+# their id alone. 1: by source and id, plus media type for failures.
+SCHEMA_VERSION = 1
+
+# Source of the downloads recorded in version 0, which did not store it.
+UNKNOWN_SOURCE = ""
 
 
 class DatabaseInterface(ABC):
@@ -84,16 +91,58 @@ class Dummy(DatabaseInterface):
         return []
 
 
+class ReadOnly(DatabaseInterface):
+    """Expose a table without ever changing it.
+
+    Used by dry runs, which must know what is already downloaded but download
+    nothing themselves.
+    """
+
+    def __init__(self, table: DatabaseInterface):
+        """Wrap a table.
+
+        Args:
+            table: The table to read from.
+        """
+        self.table = table
+
+    def create(self):
+        pass
+
+    def contains(self, **items):
+        return self.table.contains(**items)
+
+    def add(self, *_):
+        pass
+
+    def remove(self, **_):
+        pass
+
+    def all(self):
+        return self.table.all()
+
+
 class DatabaseBase(DatabaseInterface):
     """A wrapper for an sqlite database."""
 
     structure: ClassVar[dict]
     name: ClassVar[str]
+    # Columns that identify a row together. An id alone does not: every service
+    # numbers its own items, and a track can share its id with an album.
+    unique: ClassVar[tuple[str, ...]] = ()
+    # SQL that reads a version 0 row as a current one (see _migrate).
+    legacy_columns: ClassVar[str] = "*"
 
     def __init__(self, path: str):
-        """Create a Database instance.
+        """Open the table, creating or migrating it as needed.
 
-        :param path: Path to the database file.
+        Args:
+            path: Path to the database file.
+
+        Raises:
+            ValueError: When the path, or the subclass's definition, is empty.
+            sqlite3.Error: When the file cannot be opened or migrated. A failed
+                migration leaves it as it was.
         """
         if not self.structure:
             raise ValueError(f"{type(self).__name__}.structure must not be empty")
@@ -107,6 +156,8 @@ class DatabaseBase(DatabaseInterface):
         self._conn = sqlite3.connect(self.path)
         if needs_create:
             self.create()
+        elif self._version() < SCHEMA_VERSION:
+            self._migrate()
 
     def __del__(self):
         try:
@@ -115,15 +166,63 @@ class DatabaseBase(DatabaseInterface):
             pass
 
     def create(self):
-        """Create a database."""
-        params = ", ".join(
+        """Create the table, in the current version."""
+        self._create_table()
+        self._conn.commit()
+
+    def _create_table(self):
+        """Create the table and stamp its version, without committing."""
+        params = [
             f"{key} {' '.join(map(str.upper, props))} NOT NULL"
             for key, props in self.structure.items()
-        )
-        command = f"CREATE TABLE {self.name} ({params})"
+        ]
+        if self.unique:
+            params.append(f"UNIQUE ({', '.join(self.unique)})")
+        command = f"CREATE TABLE {self.name} ({', '.join(params)})"
         logger.debug("executing %s", command)
         self._conn.execute(command)
-        self._conn.commit()
+        self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _version(self) -> int:
+        """Return the schema version stamped in the file, 0 before versions."""
+        return self._conn.execute("PRAGMA user_version").fetchone()[0]
+
+    def _migrate(self):
+        """Rebuild a version 0 table with the current columns and constraint.
+
+        SQLite cannot change a constraint in place, so the rows are copied to a
+        new table. The file is first saved as ``<path>.v0.bak``, and the copy is
+        a single transaction: an interrupted migration changes nothing.
+
+        Raises:
+            sqlite3.Error: When the backup or the migration fails.
+        """
+        backup_path = f"{self.path}.v0.bak"
+        backup = sqlite3.connect(backup_path)
+        try:
+            self._conn.backup(backup)
+        finally:
+            backup.close()
+
+        old = f"{self.name}_v0"
+        with self._conn:  # commits, or rolls back on error
+            self._conn.execute("BEGIN IMMEDIATE")
+            if self._version() >= SCHEMA_VERSION:
+                return  # another process was faster
+            exists = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (self.name,),
+            ).fetchone()
+            if exists:
+                self._conn.execute(f"ALTER TABLE {self.name} RENAME TO {old}")
+            self._create_table()
+            if exists:
+                self._conn.execute(
+                    f"INSERT OR IGNORE INTO {self.name} ({', '.join(self.structure)}) "
+                    f"SELECT {self.legacy_columns} FROM {old} ORDER BY rowid"
+                )
+                self._conn.execute(f"DROP TABLE {old}")
+        logger.info("Migrated %s (previous version: %s)", self.path, backup_path)
 
     def keys(self):
         """Get the column names of the table."""
@@ -210,12 +309,19 @@ class DatabaseBase(DatabaseInterface):
 
 
 class Downloads(DatabaseBase):
-    """A table that stores the downloaded IDs."""
+    """A table that stores the downloaded tracks.
+
+    Rows from before the source was stored have ``UNKNOWN_SOURCE``. It is also
+    the column's default, so that an older streamrip can still use the file.
+    """
 
     name = "downloads"
     structure: ClassVar[dict] = {
-        "id": ["text", "unique"],
+        "source": ["text", "default ''"],
+        "id": ["text"],
     }
+    unique: ClassVar[tuple[str, ...]] = ("source", "id")
+    legacy_columns: ClassVar[str] = "'', id"
 
 
 class Failed(DatabaseBase):
@@ -225,8 +331,10 @@ class Failed(DatabaseBase):
     structure: ClassVar[dict] = {
         "source": ["text"],
         "media_type": ["text"],
-        "id": ["text", "unique"],
+        "id": ["text"],
     }
+    unique: ClassVar[tuple[str, ...]] = ("source", "media_type", "id")
+    legacy_columns: ClassVar[str] = "source, media_type, id"
 
 
 @dataclass(slots=True)
@@ -238,33 +346,58 @@ class Database:
     successful or failed attempts.
 
     Attributes:
-        downloads: Backend table that stores IDs of successfully downloaded
-            tracks.
+        downloads: Backend table that stores source and ID of successfully
+            downloaded tracks.
         failed: Backend table that records source, media type, and ID of
             tracks that could not be downloaded.
     """
 
     downloads: DatabaseInterface
     failed: DatabaseInterface
+    # What failed during this run, whether or not a table records it.
+    session_failures: set[tuple[str, str, str]] = field(default_factory=set)
 
-    def downloaded(self, item_id: str) -> bool:
-        """Return ``True`` when *item_id* is recorded in the downloads table.
+    def downloaded(self, source: str, item_id: str) -> bool:
+        """Return ``True`` when a track is recorded in the downloads table.
+
+        A row without a source counts for every service, as it did when it was
+        written: ignoring it would download a whole library again.
 
         Args:
+            source: Service name (e.g. ``"deezer"``, ``"qobuz"``).
             item_id: Platform-specific track identifier.
 
         Returns:
             ``True`` if the track was already downloaded in a previous session.
         """
-        return self.downloads.contains(id=item_id)
+        return any(
+            self.downloads.contains(source=s, id=item_id)
+            for s in (source, UNKNOWN_SOURCE)
+        )
 
-    def set_downloaded(self, item_id: str):
-        """Mark *item_id* as successfully downloaded.
+    def set_downloaded(self, source: str, item_id: str):
+        """Mark a track as successfully downloaded.
+
+        An earlier failure is cleared, so that ``rip repair`` does not retry a
+        track that has succeeded since.
 
         Args:
+            source: Service name (e.g. ``"deezer"``, ``"qobuz"``).
             item_id: Platform-specific track identifier to persist.
         """
-        self.downloads.add((item_id,))
+        self.downloads.add((source, item_id))
+        self.clear_failed(source, "track", item_id)
+
+    def clear_failed(self, source: str, media_type: str, id: str):
+        """Forget the recorded failure of an item, if any.
+
+        Args:
+            source: Service name (e.g. ``"deezer"``, ``"qobuz"``).
+            media_type: Entity type (e.g. ``"track"``, ``"album"``).
+            id: Platform-specific identifier of the item.
+        """
+        self.failed.remove(source=source, media_type=media_type, id=id)
+        self.session_failures.discard((source, media_type, str(id)))
 
     def get_failed_downloads(self) -> list[tuple[str, str, str]]:
         """Return all rows from the failed-downloads table.
@@ -284,3 +417,18 @@ class Database:
             id: Platform-specific identifier of the failed item.
         """
         self.failed.add((source, media_type, id))
+        self.record_error(source, media_type, id)
+
+    def record_error(self, source: str, media_type: str, id: str):
+        """Count a failure for this run only.
+
+        For what ``rip repair`` cannot retry (a playlist, an unusable URL) but
+        the summary and the exit code must still report. The same item is
+        counted once, however many times it is recorded.
+
+        Args:
+            source: Service name.
+            media_type: Entity type.
+            id: Identifier of the failed item.
+        """
+        self.session_failures.add((source, media_type, str(id)))

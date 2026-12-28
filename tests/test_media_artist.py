@@ -36,8 +36,10 @@ def _filter_conf(
     features=False,
     non_studio_albums=False,
     non_remaster=False,
+    non_albums=False,
 ):
     f = MagicMock()
+    f.non_albums = non_albums
     f.repeats = repeats
     f.extras = extras
     f.features = features
@@ -241,6 +243,15 @@ def test_apply_filters_non_remaster():
     )
     assert remaster in result
     assert original not in result
+
+
+def test_apply_filters_non_albums():
+    """The option was read from the config but never applied."""
+    artist = _artist()
+    single = _mock_album("Single", n_tracks=1)
+    album = _mock_album("Album", n_tracks=10)
+    conf = _filter_conf(non_albums=True)
+    assert artist._apply_filters([single, album], conf) == [album]
 
 
 # ---------------------------------------------------------------------------

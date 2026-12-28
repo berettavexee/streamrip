@@ -38,9 +38,9 @@ def _seed(cfg):
     failed.add(("deezer", "track", "1"))
     failed.add(("deezer", "track", "2"))
     downloads = db.Downloads(cfg.session.database.downloads_path)
-    downloads.add(("a",))
-    downloads.add(("b",))
-    downloads.add(("c",))
+    downloads.add(("deezer", "a"))
+    downloads.add(("deezer", "b"))
+    downloads.add(("deezer", "c"))
     return failed, downloads
 
 
@@ -125,4 +125,4 @@ def test_clear_rejects_unknown_table(cfg):
 def test_clear_returns_early_without_a_config():
     result = _invoke(None, ("all", "--yes"), obj_config=None)
 
-    assert result.exit_code == 0
+    assert result.exit_code == 1

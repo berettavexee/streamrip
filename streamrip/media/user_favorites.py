@@ -58,6 +58,7 @@ class PendingUserFavorites(Pending):
             logger.error(
                 "Failed to fetch %s favorites from %s: %s", self.media_type, source, e
             )
+            self.db.record_error(source, "favorites", self.media_type)
             return None
 
         if not ids:
@@ -105,6 +106,9 @@ class UserFavorites(Media):
                     await media.rip(stats)
             except Exception as e:
                 logger.error("Error downloading favorited %s: %s", self.media_type, e)
+                item.db.record_error(
+                    item.client.source, self.media_type.removesuffix("s"), item.id
+                )
 
         batches = self.batch([_rip(item) for item in self.pending_items], CHUNK_SIZE)
         for batch in batches:

@@ -706,7 +706,7 @@ async def test_postprocess_marks_downloaded():
         _integrity_ok(),
     ):
         await t.postprocess()
-    t.db.set_downloaded.assert_called_once_with(t.meta.info.id)
+    t.db.set_downloaded.assert_called_once_with(t.downloadable.source, t.meta.info.id)
 
 
 async def test_postprocess_logs_error_when_integrity_fails(caplog):
@@ -810,7 +810,7 @@ async def test_postprocess_does_not_tag_a_file_failing_integrity():
     mock_tag.assert_not_awaited()
 
 
-async def test_postprocess_keeps_the_original_when_conversion_fails(caplog):
+async def test_postprocess_keeps_the_original_when_conversion_fails(caplog, tmp_path):
     """A failed conversion must not cost the track (upstream #1010).
 
     The download is sound and tagged; raising here used to leave the track
@@ -819,7 +819,9 @@ async def test_postprocess_keeps_the_original_when_conversion_fails(caplog):
     from streamrip.exceptions import ConversionError
 
     t = _track(cfg=_config(conversion_enabled=True))
-    t.download_path = "/dl/album/01 - Song.flac"
+    original = tmp_path / "01 - Song.flac"
+    original.write_bytes(b"flac")
+    t.download_path = str(original)
     with (
         patch("streamrip.media.track.tag_file", new=AsyncMock()),
         patch("streamrip.media.track.remove_title"),
@@ -831,10 +833,25 @@ async def test_postprocess_keeps_the_original_when_conversion_fails(caplog):
     ):
         await t.postprocess()
 
-    assert t.download_path == "/dl/album/01 - Song.flac"
+    assert t.download_path == str(original)
     t.db.set_downloaded.assert_called_once()
     t.db.set_failed.assert_not_called()
     assert any("keeping the original file" in r.message for r in caplog.records)
+
+
+async def test_postprocess_fails_when_the_conversion_leaves_no_file(tmp_path):
+    """The track used to be recorded as downloaded, and skipped ever after."""
+    t = _track(cfg=_config(conversion_enabled=True))
+    t.download_path = str(tmp_path / "gone.flac")
+    with (
+        patch("streamrip.media.track.tag_file", new=AsyncMock()),
+        patch.object(t, "_convert", new=AsyncMock(side_effect=OSError("disk full"))),
+        _integrity_ok(),
+        pytest.raises(NonStreamableError, match="No file left"),
+    ):
+        await t.postprocess()
+
+    t.db.set_downloaded.assert_not_called()
 
 
 async def test_postprocess_runs_conversion_when_enabled():
@@ -1664,3 +1681,21 @@ async def test_resolve_records_network_errors(kind, failing):
         assert await pending.resolve() is None
 
     db.set_failed.assert_called_once_with("deezer", "track", "7")
+
+
+async def test_pending_single_records_a_folder_that_cannot_be_created():
+    """It was only logged, so `rip repair` had nothing to retry."""
+    ps = _pending_single()
+    with (
+        patch(
+            "streamrip.media.track.AlbumMetadata.from_track_resp",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "streamrip.media.track.TrackMetadata.from_resp", return_value=MagicMock()
+        ),
+        patch.object(PendingSingle, "_format_folder", return_value="/dl/album"),
+        patch("streamrip.media.track.os.makedirs", side_effect=PermissionError),
+    ):
+        assert await ps.resolve() is None
+    ps.db.set_failed.assert_called_once_with("deezer", "track", "1")

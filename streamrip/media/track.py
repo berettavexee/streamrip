@@ -3,6 +3,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass
+from weakref import WeakValueDictionary
 
 import aiohttp
 import requests
@@ -78,6 +79,28 @@ def _is_bad_file_error(error: Exception) -> bool:
     return status in (404, 410)
 
 
+_destination_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def _destination_lock(path: str) -> asyncio.Lock:
+    """Return the lock that covers everything done to one output file.
+
+    Two items of a run can lead to the same file. Downloadable serialises the
+    transfers, but not the tagging and conversion that follow: without this, the
+    second download replaces the file while the first is being tagged.
+
+    Args:
+        path: The path of the downloaded file, before any conversion.
+
+    Returns:
+        A lock shared by every track with this path, freed with its last user.
+    """
+    lock = _destination_locks.get(path)
+    if lock is None:
+        lock = _destination_locks[path] = asyncio.Lock()
+    return lock
+
+
 @dataclass(slots=True)
 class Track(Media):
     """A single audio track ready for download and tagging.
@@ -140,9 +163,23 @@ class Track(Media):
                 return
             try:
                 await self.preprocess()
-                await self.download()
-                t0 = time.monotonic()
-                await self.postprocess()
+                lock = _destination_lock(self.download_path)
+                had_to_wait = lock.locked()
+                async with lock:
+                    if had_to_wait and self.db.downloaded(
+                        self.downloadable.source, self.meta.info.id
+                    ):
+                        logger.info(
+                            "Skipping '%s': the same track was just downloaded to %s",
+                            self.meta.title,
+                            self.folder,
+                        )
+                        if self.is_single:
+                            remove_title(self.meta.title)
+                        return
+                    await self.download()
+                    t0 = time.monotonic()
+                    await self.postprocess()
                 logger.debug(
                     "Phase timing for '%s': queue wait %.2fs, download %.2fs, "
                     "postprocess %.2fs",
@@ -383,6 +420,7 @@ class Track(Media):
 
         Raises:
             NonStreamableError: When the downloaded file fails the integrity check.
+                Also when a failed conversion leaves no file behind.
             Exception: Propagated from :func:`tag_file` on tagging failure. A
                 conversion failure is logged and does not raise: the original
                 file is kept and the track recorded as downloaded.
@@ -423,8 +461,13 @@ class Track(Media):
                     type(e).__name__,
                     e,
                 )
+                if not await asyncio.to_thread(os.path.isfile, self.download_path):
+                    # rip() records the failure.
+                    raise NonStreamableError(
+                        f"No file left after converting '{self.meta.title}'"
+                    ) from e
 
-        self.db.set_downloaded(self.meta.info.id)
+        self.db.set_downloaded(self.downloadable.source, self.meta.info.id)
 
     async def _warn_if_lossy_source(self, target: str) -> None:
         """Warn when a lossy file is about to be re-encoded to a lossy codec.
@@ -557,7 +600,7 @@ class PendingTrack(Pending):
     cover_path: str | None
 
     async def resolve(self) -> Track | None:
-        if self.db.downloaded(self.id):
+        if self.db.downloaded(self.client.source, self.id):
             logger.info(
                 f"Skipping track {self.id}. Marked as downloaded in the database.",
             )
@@ -629,7 +672,7 @@ class PendingSingle(Pending):
     db: Database
 
     async def resolve(self) -> Track | None:
-        if self.db.downloaded(self.id):
+        if self.db.downloaded(self.client.source, self.id):
             logger.info(
                 f"Skipping track {self.id}. Marked as downloaded in the database.",
             )
@@ -689,21 +732,28 @@ class PendingSingle(Pending):
             self.db.set_failed(self.client.source, "track", self.id)
             return None
 
-        parent = config.downloads.folder
-        if config.filepaths.add_singles_to_folder:
-            folder = self._format_folder(album)
-        else:
-            folder = parent
+        try:
+            parent = config.downloads.folder
+            if config.filepaths.add_singles_to_folder:
+                folder = self._format_folder(album)
+            else:
+                folder = parent
 
-        os.makedirs(folder, exist_ok=True)
+            if not config.cli.dry_run:
+                os.makedirs(folder, exist_ok=True)
 
-        embedded_cover_path = await download_embed_cover(
-            self.client.session,
-            folder,
-            album.covers,
-            self.config.session.artwork,
-            for_playlist=False,
-        )
+            embedded_cover_path = await download_embed_cover(
+                self.client.session,
+                folder,
+                album.covers,
+                self.config.session.artwork,
+                for_playlist=False,
+            )
+        except Exception as e:
+            logger.error(f"Error preparing the folder of track {self.id}: {e}")
+            self.db.set_failed(self.client.source, "track", self.id)
+            return None
+
         return Track(
             meta,
             downloadable,

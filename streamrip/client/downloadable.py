@@ -80,7 +80,35 @@ def _canonical_url(url: str) -> str:
     return url.split("#", 1)[0].split("?", 1)[0]
 
 
+def _has_validator(metadata: dict) -> bool:
+    """Tell whether resume metadata can identify the representation it describes.
+
+    The URL and the size are not enough: a file replaced by another one of the
+    same size would be resumed, and the result would mix both. A weak ETag only
+    promises an equivalent body, not the same bytes. Last-Modified is accepted
+    because some CDNs, Deezer's among them, send nothing else.
+
+    Args:
+        metadata: The contents of a ``.meta`` sidecar.
+
+    Returns:
+        True with a strong ETag or a Last-Modified date.
+    """
+    etag = metadata.get("etag")
+    return bool((etag and not etag.startswith("W/")) or metadata.get("last_modified"))
+
+
 def _read_resume_metadata(path: str, url: str) -> dict | None:
+    """Return the identity stored for a partial file, if it allows a resume.
+
+    Args:
+        path: The partial file; its sidecar is ``<path>.meta``.
+        url: The URL about to be requested.
+
+    Returns:
+        The stored metadata, or ``None`` when it is missing, malformed, about
+        another URL, or without a validator (see :func:`_has_validator`).
+    """
     try:
         with open(f"{path}.meta", encoding="utf-8") as handle:
             metadata = json.load(handle)
@@ -90,7 +118,7 @@ def _read_resume_metadata(path: str, url: str) -> dict | None:
         return None
     if not isinstance(metadata.get("total"), int) or metadata["total"] < 0:
         return None
-    return metadata
+    return metadata if _has_validator(metadata) else None
 
 
 def _write_resume_metadata(path: str, url: str, total: int | None, headers) -> None:

@@ -534,7 +534,11 @@ run_case() {
     local human_size; human_size=$(du -sh "$dl_dir" 2>/dev/null | cut -f1)
 
     # Détermination du statut.
-    local status note=""
+    # rc=3 : rip est allé au bout mais au moins une piste a échoué, ce qui est
+    # normal pour une playlist (géoblocage). Les fichiers produits restent à
+    # valider ; tout autre code non nul est un plantage.
+    local status note="" partial=""
+    if (( rc == 3 )); then partial=" — échecs partiels (rc=3)"; rc=0; fi
     if [[ -n "$DRY_RUN" ]]; then
         if (( rc == 0 )); then status="PASS"; note="dry-run ok"; else status="FAIL"; note="rc=$rc"; fi
     elif (( rc != 0 )); then
@@ -644,6 +648,7 @@ run_case() {
         fi
     fi
 
+    note+="$partial"
     _discard_case_audio "$dl_dir"
 
     echo "    -> $status  (${dur}s, $n fichier(s), ${human_size:-0})  $note"

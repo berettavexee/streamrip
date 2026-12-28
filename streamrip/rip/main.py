@@ -13,8 +13,14 @@ from ..console import console
 from ..media import (
     Media,
     Pending,
+    PendingAlbum,
+    PendingArtist,
     PendingCsvPlaylist,
+    PendingLabel,
     PendingLastfmPlaylist,
+    PendingPlaylist,
+    PendingSingle,
+    Track,
     remove_artwork_tempdirs,
 )
 from ..media.media import DownloadStats
@@ -27,6 +33,31 @@ logger = logging.getLogger("streamrip")
 
 if platform.system() == "Windows":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())  # type: ignore[attr-defined]
+
+
+_KINDS: dict[type, str] = {
+    PendingSingle: "track",
+    PendingAlbum: "album",
+    PendingPlaylist: "playlist",
+    PendingArtist: "artist",
+    PendingLabel: "label",
+}
+
+
+def _identity(pending: Pending) -> tuple[str, str, str] | None:
+    """Name the content a pending item stands for.
+
+    Args:
+        pending: The item.
+
+    Returns:
+        A ``(source, id, kind)`` tuple, or ``None`` for an item that no id
+        identifies (a Last.fm playlist, favorites).
+    """
+    kind = _KINDS.get(type(pending))
+    if kind is None:
+        return None
+    return pending.client.source, str(pending.id), kind  # type: ignore[attr-defined]
 
 
 class Main:
@@ -68,6 +99,15 @@ class Main:
         else:
             failed_downloads_db = db.Dummy()
 
+        if self.config.session.cli.dry_run:
+            downloads_db = db.ReadOnly(downloads_db)
+            failed_downloads_db = db.ReadOnly(failed_downloads_db)
+
+            # Resolving an item also fetches its cover. This only changes the
+            # session, which is never written back to the config file.
+            self.config.session.artwork.embed = False
+            self.config.session.artwork.save_artwork = False
+
         self.database = db.Database(downloads_db, failed_downloads_db)
 
     async def add(self, url: str):
@@ -77,6 +117,7 @@ class Main:
         """
         parsed = parse_url(url)
         if parsed is None:
+            self.database.record_error("", "url", url)
             logger.warning("Unrecognised URL, skipping: %s", url)
             console.print(f"[red]Unrecognised URL, skipping: [cyan]{url}[/cyan][/red]")
             return
@@ -85,6 +126,7 @@ class Main:
         try:
             pending = await parsed.into_pending(client, self.config, self.database)
         except Exception as e:
+            self.database.record_error(parsed.source, "url", url)
             logger.warning("Skipping %s: %s", url, e)
             console.print(f"[red]Error processing [cyan]{url}[/cyan]: {e}[/red]")
             return
@@ -112,6 +154,7 @@ class Main:
         for url in urls:
             p = parse_url(url)
             if p is None:
+                self.database.record_error("", "url", url)
                 logger.warning("Unrecognised URL, skipping: %s", url)
                 console.print(
                     f"[red]Unrecognised URL, skipping: [cyan]{url}[/cyan][/red]"
@@ -138,8 +181,9 @@ class Main:
             ],
             return_exceptions=True,
         )
-        for (url, _), result in zip(url_pairs, results):
+        for (url, parsed), result in zip(url_pairs, results):
             if isinstance(result, Exception):
+                self.database.record_error(parsed.source, "url", url)
                 logger.warning("Skipping %s: %s", url, result)
                 console.print(
                     f"[red]Error processing [cyan]{url}[/cyan]: {result}[/red]"
@@ -178,8 +222,29 @@ class Main:
             raise RuntimeError(f"Failed to log into {source}")
         return client
 
+    @property
+    def failures(self) -> int:
+        """Number of distinct items that failed during this run."""
+        return len(self.database.session_failures)
+
+    def _drop_duplicates(self) -> None:
+        """Keep one pending item per piece of content.
+
+        Items are resolved together, before any is recorded as downloaded, so
+        the database does not catch a URL given twice.
+        """
+        unique: dict[tuple, Pending] = {}
+        for pending in self.pending:
+            key = _identity(pending)
+            if key is None:
+                unique[None, id(pending)] = pending
+            elif unique.setdefault(key, pending) is not pending:
+                logger.info("Skipping duplicate %s %s from %s", *reversed(key))
+        self.pending = list(unique.values())
+
     async def resolve(self):
-        """Resolve all currently pending items."""
+        """Resolve all currently pending items, each only once."""
+        self._drop_duplicates()
         t0 = time.monotonic()
         n_pending = len(self.pending)
         with console.status("Resolving URLs...", spinner="dots"):
@@ -190,6 +255,8 @@ class Main:
             for p, result in zip(self.pending, results):
                 if isinstance(result, Exception):
                     logger.error("Failed to resolve %s: %s", p, result)
+                    source, item_id, kind = _identity(p) or ("", str(p), "item")
+                    self.database.record_error(source, kind, item_id)
                 elif result is not None:
                     new_media.append(result)
 
@@ -216,14 +283,18 @@ class Main:
             "Phase timing: downloaded %d media item(s) %.2fs", len(self.media), elapsed
         )
 
-        for result in results:
+        for item, result in zip(self.media, results):
             if isinstance(result, Exception):
                 logger.error(f"Error processing media item: {result}")
+                if not isinstance(item, Track):  # a track records its own
+                    self.database.record_error("", type(item).__name__, str(id(item)))
 
         # Stop the Live display before printing so the summary is never rendered
         # inside the live context and cannot be overwritten by cleanup().
         clear_progress()
         dry_run = self.config.session.cli.dry_run
+        # stats only counts the tracks that failed while downloading.
+        stats.tracks_failed = max(stats.tracks_failed, self.failures)
         console.print(self._format_summary(stats, elapsed, dry_run=dry_run))
 
     @staticmethod

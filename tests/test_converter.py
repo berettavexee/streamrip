@@ -93,7 +93,9 @@ def test_same_file_name_gets_distinct_temp_files(no_ffmpeg_check):
     a = converter.LAME("/music/Album A/01. Intro.flac")
     b = converter.LAME("/music/Album B/01. Intro.flac")
     assert a.tempfile != b.tempfile
-    assert a.tempfile.endswith("01. Intro.mp3")
+    # ffmpeg reads the output format from the extension.
+    assert a.tempfile.endswith(".mp3")
+    assert os.path.dirname(a.tempfile) == "/music/Album A"
 
 
 def test_failed_conversion_removes_its_temp_file(

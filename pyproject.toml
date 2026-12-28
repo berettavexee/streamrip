@@ -59,9 +59,10 @@ ssl = ["certifi>=2026.10.19,<2027.0.0"]
 rip = "streamrip.rip:rip"
 
 [project.urls]
-Homepage = "https://github.com/nathom/streamrip"
-Repository = "https://github.com/nathom/streamrip"
-"Bug Reports" = "https://github.com/nathom/streamrip/issues"
+Homepage = "https://github.com/berettavexee/streamrip"
+Repository = "https://github.com/berettavexee/streamrip"
+"Bug Reports" = "https://github.com/berettavexee/streamrip/issues"
+Upstream = "https://github.com/nathom/streamrip"
 
 # Dépendances de développement au format PEP 735. uv installe le groupe `dev` par
 # défaut (`uv sync`, `uv run`) ; il n'est jamais publié avec le paquet.

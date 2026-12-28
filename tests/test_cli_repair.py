@@ -47,6 +47,7 @@ def cfg():
     c.session.database.failed_downloads_path = "/db/failed.db"
     c.session.database.downloads_path = "/db/downloads.db"
     c.session.filepaths.add_singles_to_folder = False
+    c.session.cli.dry_run = False
     return c
 
 
@@ -54,6 +55,7 @@ def cfg():
 def main():
     """An async-context-manager stand-in for Main."""
     instance = MagicMock()
+    instance.failures = 0
     instance.add_all_by_id = AsyncMock()
     instance.resolve = AsyncMock()
     instance.rip = AsyncMock()
@@ -69,8 +71,7 @@ def _run(cfg, main, failed_rows, downloaded_ids, args=("--yes",)):
         cfg: The config fixture.
         main: The Main fixture.
         failed_rows: Rows the failed-downloads table starts with.
-        downloaded_ids: Ids the downloads table reports after the rip, i.e.
-            the items that succeeded.
+        downloaded_ids: Ids that succeed, i.e. whose failure the run clears.
 
     Returns:
         A ``(result, failed_db, downloads_db)`` tuple. ``result.printed`` holds
@@ -79,8 +80,11 @@ def _run(cfg, main, failed_rows, downloaded_ids, args=("--yes",)):
     """
     failed_db = MagicMock()
     failed_db.all.return_value = list(failed_rows)
+    failed_db.contains.side_effect = lambda source, media_type, id: (
+        id not in downloaded_ids
+    )
     downloads_db = MagicMock()
-    downloads_db.contains.side_effect = lambda id: id in downloaded_ids
+    downloads_db.contains.return_value = False
     console = MagicMock()
 
     with (
@@ -104,13 +108,18 @@ def test_repair_retries_every_failed_item(cfg, main):
     main.rip.assert_awaited_once()
 
 
-def test_repair_clears_only_the_items_that_succeeded(cfg, main):
-    result, failed_db, _ = _run(cfg, main, FAILED_ROWS, downloaded_ids={"1", "3"})
+def test_repair_counts_only_the_items_that_succeeded(cfg, main):
+    result, _, _ = _run(cfg, main, FAILED_ROWS, downloaded_ids={"1", "3"})
 
     assert result.exit_code == 0
-    assert [c.kwargs["id"] for c in failed_db.remove.call_args_list] == ["1", "3"]
     assert "Repaired 2/3" in result.printed
     assert "1 item(s) failed again" in result.printed
+
+
+def test_repair_exits_with_a_code_when_an_item_fails_again(cfg, main):
+    main.failures = 1
+    result, _, _ = _run(cfg, main, FAILED_ROWS, downloaded_ids={"1", "3"})
+    assert result.exit_code == 3
 
 
 def test_repair_reports_full_success_without_a_warning(cfg, main):
@@ -120,15 +129,17 @@ def test_repair_reports_full_success_without_a_warning(cfg, main):
     assert "failed again" not in result.printed
 
 
-def test_repair_clears_stale_downloads_rows_before_retrying(cfg, main):
-    """An id marked both failed and downloaded would be skipped by resolve()."""
-    _, _, downloads_db = _run(cfg, main, FAILED_ROWS, downloaded_ids=set())
+def test_repair_refuses_to_run_without_the_downloads_database(cfg, main):
+    """`--no-db repair` removed rows from the real databases, recorded no
+    success, and reported every item as failed."""
+    cfg.session.database.downloads_enabled = False
+    result, failed_db, downloads_db = _run(cfg, main, FAILED_ROWS, set())
 
-    assert [c.kwargs["id"] for c in downloads_db.remove.call_args_list] == [
-        "1",
-        "2",
-        "3",
-    ]
+    assert result.exit_code == 2
+    assert "--no-db" in result.output
+    main.add_all_by_id.assert_not_awaited()
+    failed_db.remove.assert_not_called()
+    downloads_db.remove.assert_not_called()
 
 
 def test_repair_does_nothing_when_nothing_failed(cfg, main):
@@ -176,7 +187,7 @@ def test_repair_returns_early_without_a_config(main):
     with patch("streamrip.rip.cli.Main", return_value=main):
         result = CliRunner().invoke(repair, ["--yes"], obj={"config": None})
 
-    assert result.exit_code == 0
+    assert result.exit_code == 1
     main.add_all_by_id.assert_not_awaited()
 
 
@@ -190,8 +201,8 @@ def test_repair_against_real_databases(tmp_path, cfg, main):
 
     Item "2" starts out recorded as both failed and downloaded -- the
     inconsistency older versions could produce. Repair must clear its downloads
-    row so the retry isn't skipped, and, when it fails again, leave it in the
-    failed table and out of the downloads table.
+    row so the retry isn't skipped, and, when it fails again, put it back: the
+    file may be there from an earlier success.
     """
     failed_path = str(tmp_path / "failed.db")
     downloads_path = str(tmp_path / "downloads.db")
@@ -201,12 +212,17 @@ def test_repair_against_real_databases(tmp_path, cfg, main):
     failed_db = db.Failed(failed_path)
     for row in FAILED_ROWS:
         failed_db.add(row)
-    db.Downloads(downloads_path).add(("2",))
+    # "2" with its source, "3" from before sources were stored.
+    before = [("deezer", "2"), (db.UNKNOWN_SOURCE, "3")]
+    for row in before:
+        db.Downloads(downloads_path).add(row)
 
     async def fake_rip():
         """Only "1" and "3" download successfully this time."""
-        for item_id in ("1", "3"):
-            db.Downloads(downloads_path).add((item_id,))
+        database = db.Database(db.Downloads(downloads_path), db.Failed(failed_path))
+        assert database.downloads.all() == []
+        database.set_downloaded("deezer", "1")
+        database.set_downloaded("qobuz", "3")
 
     main.rip = fake_rip
 
@@ -218,4 +234,49 @@ def test_repair_against_real_databases(tmp_path, cfg, main):
 
     assert result.exit_code == 0
     assert [row[2] for row in db.Failed(failed_path).all()] == ["2"]
-    assert sorted(row[0] for row in db.Downloads(downloads_path).all()) == ["1", "3"]
+    assert db.Downloads(downloads_path).all() == [
+        ("deezer", "1"),
+        ("qobuz", "3"),
+        *before,
+    ]
+
+
+def test_an_interrupted_repair_keeps_the_downloads_table(tmp_path, cfg, main):
+    failed_path = str(tmp_path / "failed.db")
+    downloads_path = str(tmp_path / "downloads.db")
+    cfg.session.database.failed_downloads_path = failed_path
+    cfg.session.database.downloads_path = downloads_path
+    db.Failed(failed_path).add(("deezer", "track", "2"))
+    db.Downloads(downloads_path).add(("deezer", "2"))
+    main.rip = AsyncMock(side_effect=KeyboardInterrupt)
+
+    with (
+        patch("streamrip.rip.cli.Main", return_value=main),
+        patch("streamrip.rip.cli.console"),
+    ):
+        CliRunner().invoke(repair, ["--yes"], obj={"config": cfg})
+
+    assert db.Downloads(downloads_path).contains(id="2")
+    assert db.Failed(failed_path).contains(id="2")
+
+
+def test_repair_counts_an_album_whose_failure_was_cleared(tmp_path, cfg, main):
+    """Albums never enter the downloads table: resolving clears their row."""
+    failed_path = str(tmp_path / "failed.db")
+    cfg.session.database.failed_downloads_path = failed_path
+    cfg.session.database.downloads_path = str(tmp_path / "downloads.db")
+    db.Failed(failed_path).add(("deezer", "album", "42"))
+
+    async def fake_resolve():
+        db.Failed(failed_path).remove(id="42")
+
+    main.resolve = fake_resolve
+    console = MagicMock()
+    with (
+        patch("streamrip.rip.cli.Main", return_value=main),
+        patch("streamrip.rip.cli.console", console),
+    ):
+        CliRunner().invoke(repair, ["--yes"], obj={"config": cfg})
+
+    printed = "\n".join(str(c.args[0]) for c in console.print.call_args_list)
+    assert "Repaired 1/1" in printed

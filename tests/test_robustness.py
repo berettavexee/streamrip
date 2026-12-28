@@ -93,7 +93,8 @@ def test_commands_stop_cleanly_when_the_config_is_unreadable(
 
     result = CliRunner().invoke(cli.rip, ["--config-path", str(path), *args])
 
-    assert result.exception is None
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)  # not a traceback
     assert "Error loading config" in console.print.call_args.args[0]
 
 

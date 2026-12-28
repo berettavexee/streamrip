@@ -26,12 +26,16 @@ from streamrip.client.downloadable import (
 )
 from streamrip.exceptions import NonStreamableError
 
+# What identifies a representation: without it, nothing is resumed.
+VALIDATORS = {"ETag": '"v1"'}
+
 
 class _RangeServer:
     """Small HTTP server with scripted Range responses."""
 
-    def __init__(self, payload: bytes, mode: str):
+    def __init__(self, payload: bytes, mode: str, validators=None):
         self.payload = payload
+        self.validators = VALIDATORS if validators is None else validators
         self.mode = mode
         self.ranges: list[str | None] = []
         outer = self
@@ -67,6 +71,8 @@ class _RangeServer:
                     body = outer.payload
                     self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
+                for name, value in outer.validators.items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -89,7 +95,9 @@ def payload():
 def _seed_part(part: Path, data: bytes, url: str, total: int, headers=None):
     """Create a partial and its identity outside async file-operation lint rules."""
     part.write_bytes(data)
-    _write_resume_metadata(str(part), url, total, headers or {})
+    _write_resume_metadata(
+        str(part), url, total, VALIDATORS if headers is None else headers
+    )
 
 
 async def test_requests_resume_appends_only_after_valid_content_range(
@@ -286,6 +294,7 @@ async def test_deezer_encrypted_resume_at_segment_boundary(tmp_path):
             headers={
                 "Content-Range": f"bytes {offset}-{len(encrypted) - 1}/{len(encrypted)}",
                 "Content-Length": str(len(body)),
+                **VALIDATORS,
             },
         )
 
@@ -348,6 +357,35 @@ async def test_requests_restarts_when_resource_version_changed(tmp_path):
 
     assert server.ranges == ["bytes=5-", None]
     assert part.read_bytes() == new
+
+
+@pytest.mark.parametrize(
+    ("validators", "resumed"),
+    [
+        ({}, False),
+        ({"ETag": 'W/"v1"'}, False),
+        ({"ETag": '"v1"'}, True),
+        # All that Deezer's CDN sends.
+        ({"Last-Modified": "Fri, 02 Oct 2026 10:41:12 GMT"}, True),
+    ],
+)
+async def test_a_part_is_resumed_only_when_it_can_be_identified(
+    tmp_path, validators, resumed
+):
+    """Two bodies of the same size used to be spliced together."""
+    old, new = b"OLD-version-payload-AAAA", b"NEW-version-payload-BBBB"
+    server = _RangeServer(old if resumed else new, "resume", validators)
+    part = tmp_path / "track.flac.part"
+    _seed_part(part, old[:12], server.url, len(old), validators)
+    try:
+        await fast_async_download(
+            str(part), server.url, {}, lambda _n: None, resume=True
+        )
+    finally:
+        server.close()
+
+    assert server.ranges == (["bytes=12-"] if resumed else [None])
+    assert part.read_bytes() == (old if resumed else new)
 
 
 def test_size_validation_preserves_short_part_but_removes_oversized_part(tmp_path):

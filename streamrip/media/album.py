@@ -110,9 +110,35 @@ class PendingAlbum(Pending):
     async def resolve(self) -> Album | None:
         """Fetch album metadata and artwork, returning a ready-to-download :class:`Album`.
 
+        An album that cannot be resolved is recorded as failed, so that
+        ``rip repair`` can retry it: none of its tracks is known at that point,
+        so nothing else would. Its failure is cleared once it resolves, and its
+        tracks then record their own.
+
         Returns:
             A fully initialised :class:`Album`, or ``None`` when the album is
             unavailable or its metadata cannot be parsed.
+
+        Raises:
+            Exception: Any other failure (network, disk), after recording it.
+        """
+        item = (self.client.source, "album", self.id)
+        try:
+            album = await self._resolve()
+        except Exception:
+            self.db.set_failed(*item)
+            raise
+        if album is None:
+            self.db.set_failed(*item)
+        else:
+            self.db.clear_failed(*item)
+        return album
+
+    async def _resolve(self) -> Album | None:
+        """Do the work of :meth:`resolve`, without recording the outcome.
+
+        Returns:
+            The resolved album, or ``None`` when it is unavailable.
         """
         try:
             resp = await self.client.get_metadata(self.id, "album")
@@ -137,7 +163,8 @@ class PendingAlbum(Pending):
         tracklist = get_album_track_ids(self.client.source, resp)
         folder = self.config.session.downloads.folder
         album_folder = self._album_folder(folder, meta)
-        os.makedirs(album_folder, exist_ok=True)
+        if not self.config.session.cli.dry_run:
+            os.makedirs(album_folder, exist_ok=True)
         embed_cover, _ = await download_artwork(
             self.client.session,
             album_folder,
