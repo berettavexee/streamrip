@@ -14,6 +14,9 @@ logger = logging.getLogger("streamrip")
 # their id alone. 1: by source and id, plus media type for failures.
 SCHEMA_VERSION = 1
 
+# Every table streamrip creates, each in a file of its own.
+TABLE_NAMES = frozenset({"downloads", "failed_downloads"})
+
 # Source of the downloads recorded in version 0, which did not store it.
 UNKNOWN_SOURCE = ""
 
@@ -85,7 +88,7 @@ class Dummy(DatabaseInterface):
     def add(self, *_):
         pass
 
-    def remove(self, *_):
+    def remove(self, *_, **__):
         pass
 
     def all(self):
@@ -113,7 +116,7 @@ class DatabaseBase(DatabaseInterface):
 
         Raises:
             ValueError: When the path, or the subclass's definition, is empty,
-                or when the file holds another table instead of this one.
+                or when the file holds the other table of TABLE_NAMES.
             sqlite3.Error: When the file cannot be opened or migrated. A failed
                 migration leaves it as it was.
         """
@@ -133,14 +136,14 @@ class DatabaseBase(DatabaseInterface):
         else:
             self._conn = sqlite3.connect(self.path)
 
-        tables = self._tables()
-        if tables and self.name not in tables:
+        other = next(iter(self._tables() & (TABLE_NAMES - {self.name})), None)
+        if other is not None:
             # The version is stored per file, so two tables cannot share one.
             self._conn.close()
             raise ValueError(
-                f"{self.path} has no {self.name!r} table, but contains "
-                f"{', '.join(sorted(tables))}. downloads_path and "
-                "failed_downloads_path must be two different files."
+                f"{self.path} is used for both {self.name!r} and {other!r}: "
+                "downloads_path and failed_downloads_path must be two "
+                "different files."
             )
         if not exists:
             self.create()

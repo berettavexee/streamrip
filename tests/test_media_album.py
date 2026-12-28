@@ -409,9 +409,24 @@ async def test_an_album_that_does_not_resolve_is_recorded(error):
     pa.db.set_failed.assert_called_once_with("deezer", "album", "42")
 
 
-async def test_an_album_that_resolves_clears_its_failure():
+@pytest.mark.parametrize("error", [None, OSError("disk full")])
+async def test_an_album_only_clears_its_failure_once_processed(error):
+    """It used to be cleared on resolving: a later error lost it for repair."""
     pa = _pending_album()
-    with patch.object(PendingAlbum, "_resolve", new=AsyncMock(return_value="album")):
-        assert await pa.resolve() == "album"
-    pa.db.clear_failed.assert_called_once_with("deezer", "album", "42")
-    pa.db.set_failed.assert_not_called()
+    album = _album()
+    album.db = pa.db
+    with patch.object(PendingAlbum, "_resolve", new=AsyncMock(return_value=album)):
+        assert await pa.resolve() is album
+    pa.db.clear_failed.assert_not_called()
+
+    with patch.object(album, "download", new=AsyncMock(side_effect=error)):
+        try:
+            await album.rip()
+        except OSError:
+            pass
+
+    called, other = pa.db.clear_failed, pa.db.set_failed
+    if error is not None:
+        called, other = other, called
+    called.assert_called_once_with("deezer", "album", "42")
+    other.assert_not_called()

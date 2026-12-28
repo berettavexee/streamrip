@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -107,6 +108,29 @@ async def test_tracks_sharing_a_file_are_handled_one_at_a_time(
     assert not track_module._destination_locks  # nothing is kept afterwards
 
 
+async def test_different_tracks_with_the_same_name_are_both_kept(config, tmp_path):
+    """The second used to replace the first, and both counted as downloaded."""
+
+    def track(item_id, extension):
+        meta = MagicMock(artist="A", title="Song")
+        meta.info.id = item_id
+        meta.format_track_path.return_value = "é" * 200
+        downloadable = MagicMock(source="deezer", extension=extension)
+        return Track(meta, downloadable, config, str(tmp_path), None, MagicMock())
+
+    first, same, other = track("1", "flac"), track("1", "flac"), track("2", "mp3")
+    for t in (first, same, other):
+        await t.preprocess()
+
+    assert same.download_path == first.download_path
+    assert other.download_path.endswith("é [2].mp3")
+    assert len(os.path.basename(other.download_path).encode()) < 255 - 25
+
+    # A fallback to another quality computes the path again.
+    other._set_download_path()
+    assert other.download_path.endswith("é [2].mp3")
+
+
 async def test_tracks_that_a_conversion_brings_together_share_a_lock():
     """song.flac and song.mp3 both become song.mp3."""
     lock = track_module._destination_lock("/dl/1.5 Song.flac")
@@ -117,23 +141,23 @@ async def test_tracks_that_a_conversion_brings_together_share_a_lock():
 # ── Failures of older versions ───────────────────────────────────────────────
 
 
-async def test_resolving_a_playlist_clears_its_failure_but_not_a_tracks(config):
+@pytest.mark.parametrize("error", [None, OSError("disk full")])
+async def test_a_playlist_only_clears_its_failure_once_processed(config, error):
     main = Main(config)
     client = _client()
     main.database.set_failed("deezer", "playlist", "1")
-    main.database.set_failed("deezer", "track", "1")
-    main.pending = [
-        PendingPlaylist("1", client, config, main.database),
-        PendingSingle("1", client, config, main.database),
-    ]
-    resolve = AsyncMock(return_value=MagicMock())
-    with (
-        patch.object(PendingPlaylist, "resolve", resolve),
-        patch.object(PendingSingle, "resolve", resolve),
-    ):
+    main.pending = [PendingPlaylist("1", client, config, main.database)]
+    media = MagicMock(rip=AsyncMock(side_effect=error))
+    with patch.object(PendingPlaylist, "resolve", AsyncMock(return_value=media)):
         await main.resolve()
+    row = ("deezer", "playlist", "1")
+    assert main.database.get_failed_downloads() == [row]
 
-    assert main.database.get_failed_downloads() == [("deezer", "track", "1")]
+    main.database.session_failures.clear()
+    await main.rip()
+
+    assert main.database.get_failed_downloads() == ([] if error is None else [row])
+    assert main.failures == (0 if error is None else 1)
 
 
 # ── Dry runs ─────────────────────────────────────────────────────────────────

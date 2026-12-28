@@ -30,6 +30,7 @@ def _bare_main() -> Main:
     main.clients = {}
     main.pending = []
     main.media = []
+    main._items = {}
     return main
 
 

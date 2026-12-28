@@ -641,7 +641,7 @@ def database_browse(ctx, table):
     cfg: Config = ctx.obj["config"]
 
     if table.lower() == "downloads":
-        downloads = db.Downloads(cfg.session.database.downloads_path)
+        downloads = db.Downloads(cfg.session.database.downloads_path, read_only=True)
         t = Table(title="Downloads database")
         t.add_column("Row")
         t.add_column("Source")
@@ -651,7 +651,7 @@ def database_browse(ctx, table):
         console.print(t)
 
     elif table.lower() == "failed":
-        failed = db.Failed(cfg.session.database.failed_downloads_path)
+        failed = db.Failed(cfg.session.database.failed_downloads_path, read_only=True)
         t = Table(title="Failed downloads database")
         t.add_column("Row")
         t.add_column("Source")
@@ -695,18 +695,15 @@ def database_clear(ctx, table, yes):
     cfg: Config = ctx.obj["config"]
 
     choice = table.lower()
+    dry_run = cfg.session.cli.dry_run
+    c = cfg.session.database
     tables = []
     if choice in ("downloads", "all"):
-        tables.append(
-            ("downloaded track(s)", db.Downloads(cfg.session.database.downloads_path))
-        )
+        downloads = db.Downloads(c.downloads_path, read_only=dry_run)
+        tables.append(("downloaded track(s)", downloads))
     if choice in ("failed", "all"):
-        tables.append(
-            (
-                "failed download(s)",
-                db.Failed(cfg.session.database.failed_downloads_path),
-            )
-        )
+        failed = db.Failed(c.failed_downloads_path, read_only=dry_run)
+        tables.append(("failed download(s)", failed))
 
     counts = [len(t.all()) for _, t in tables]
     if sum(counts) == 0:
@@ -716,6 +713,9 @@ def database_clear(ctx, table, yes):
     summary = " and ".join(
         f"[yellow]{n}[/yellow] {label}" for n, (label, _) in zip(counts, tables)
     )
+    if dry_run:
+        console.print(f"[dim]\\[DRY RUN][/dim] Would clear {summary}.")
+        return
     if not yes and not Confirm.ask(f"Clear {summary}?"):
         console.print("[green]Clear aborted")
         return
@@ -807,8 +807,8 @@ async def repair(ctx, yes, flat):
                 await main.rip()
         finally:
             # The run clears the failure of what succeeds: a track once it is
-            # downloaded and tagged, an album once it resolves (its tracks then
-            # record their own failures).
+            # downloaded and tagged, anything else once it is processed (its
+            # tracks record their own failures).
             repaired = [
                 (source, media_type, item_id)
                 for source, media_type, item_id in failed_items
@@ -833,7 +833,7 @@ async def repair(ctx, yes, flat):
                 "and are still logged. Run [bold]rip repair[/bold] to try again."
             )
             ctx.exit(EXIT_ITEMS_FAILED)
-        # An album is repaired once it resolves, even if some tracks then fail.
+        # An album is repaired once processed, even if some of its tracks failed.
         _exit_on_failures(ctx, main)
 
 

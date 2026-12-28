@@ -1046,7 +1046,7 @@ requires-dist = [
     { name = "pick", marker = "sys_platform == 'cygwin' or sys_platform == 'win32'", specifier = ">=2,<3" },
     { name = "pillow", specifier = ">=13.0.0,<14" },
     { name = "pycryptodomex", specifier = ">=3.10.1,<4.0.0" },
-    { name = "requests", specifier = ">=2.32,<3.0.0" },
+    { name = "requests", specifier = ">=2.32.4,<3.0.0" },
     { name = "rich", specifier = ">=13.6.0,<14.0.0" },
     { name = "simple-term-menu", marker = "sys_platform == 'darwin' or sys_platform == 'linux'", specifier = ">=1.2.1,<2.0.0" },
     { name = "tomlkit", specifier = ">=0.7.2,<0.8.0" },

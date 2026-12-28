@@ -27,6 +27,7 @@ def _no_logging_during_invoke():
 def cfg(tmp_path):
     """A Config stand-in whose database paths point at real temp files."""
     c = MagicMock()
+    c.session.cli.dry_run = False
     c.session.database.failed_downloads_path = str(tmp_path / "failed.db")
     c.session.database.downloads_path = str(tmp_path / "downloads.db")
     return c
@@ -126,3 +127,14 @@ def test_clear_returns_early_without_a_config():
     result = _invoke(None, ("all", "--yes"), obj_config=None)
 
     assert result.exit_code == 1
+
+
+def test_a_dry_run_clears_nothing(cfg):
+    _seed(cfg)
+    cfg.session.cli.dry_run = True
+    result = _invoke(cfg, ("all", "--yes"))
+
+    assert result.exit_code == 0
+    assert "Would clear" in result.printed
+    assert len(_failed(cfg)) == 2
+    assert len(_downloads(cfg)) == 3

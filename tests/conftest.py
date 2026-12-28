@@ -126,3 +126,9 @@ def vcr_config():
 def _no_download_retry_waits(monkeypatch):
     """Track.download waits 2 s then 4 s between attempts; tests need not."""
     monkeypatch.setattr("streamrip.media.track.RETRY_DELAYS", (0, 0))
+
+
+@pytest.fixture(autouse=True)
+def _no_shared_destinations(monkeypatch):
+    """Which track owns a path is remembered for a run; each test is one."""
+    monkeypatch.setattr("streamrip.media.track._destination_owners", {})

@@ -469,7 +469,7 @@ class TidalClient(Client):
             "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
             "scope": "r_usr+w_usr+w_sub",
         }
-        logger.debug("Checking with %s", data)
+        logger.debug("Checking whether the device login was approved")
         resp = await self._api_post(f"{AUTH_URL}/token", data, AUTH)
 
         if "status" in resp and resp["status"] != 200:

@@ -76,6 +76,8 @@ class Main:
         # input URL -> (URL) -> (Pending) -> (Media) -> (Downloadable) -> audio file
         self.pending: list[Pending] = []
         self.media: list[Media] = []
+        # What each resolved media stands for, by id(): its row, if it failed.
+        self._items: dict[int, tuple[str, str, str]] = {}
         self.config = config
         self.clients: dict[str, Client] = {
             "qobuz": QobuzClient(config),
@@ -257,13 +259,10 @@ class Main:
                     self.database.record_error(source, kind, item_id)
                 elif result is not None:
                     new_media.append(result)
-                    # A track has only succeeded once it is downloaded. Rows for
-                    # the other types come from older versions, and nothing else
-                    # would ever clear them.
-                    item = _identity(p)
-                    if item is not None and item[2] != "track":
-                        source, item_id, kind = item
-                        self.database.clear_failed(source, kind, item_id)
+                    identity = _identity(p)
+                    if identity is not None:
+                        source, item_id, kind = identity
+                        self._items[id(result)] = (source, kind, item_id)
 
         self.media.extend(new_media)
         self.pending.clear()
@@ -289,10 +288,16 @@ class Main:
         )
 
         for item, result in zip(self.media, results):
+            row = self._items.get(id(item))
             if isinstance(result, Exception):
                 logger.error(f"Error processing media item: {result}")
                 if not isinstance(item, Track):  # a track records its own
-                    self.database.record_error("", type(item).__name__, str(id(item)))
+                    self.database.record_error(
+                        *(row or ("", type(item).__name__, str(id(item))))
+                    )
+            elif row is not None and row[1] in ("playlist", "artist", "label"):
+                # Rows from older versions, which nothing else would clear.
+                self.database.clear_failed(*row)
 
         # Stop the Live display before printing so the summary is never rendered
         # inside the live context and cannot be overwritten by cleanup().

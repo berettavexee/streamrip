@@ -81,6 +81,10 @@ def _is_bad_file_error(error: Exception) -> bool:
 
 _destination_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
+# The (source, id) of the track that each output path of this run belongs to.
+# The paths have no extension, for the reason given in _destination_lock.
+_destination_owners: dict[str, tuple[str, str]] = {}
+
 
 def _destination_lock(path: str) -> asyncio.Lock:
     """Return the lock that covers everything done to one output file.
@@ -133,6 +137,8 @@ class Track(Media):
             disables the quality fallback.
         quality: Quality tier the downloadable was resolved at. Used together
             with :attr:`client` for the quality fallback in :meth:`download`.
+        _name_suffix: Added to the file name when another track of this run has
+            the same one; set by :meth:`preprocess`.
         _queue_wait: Seconds spent waiting for a download-semaphore slot; set
             by :meth:`download` and reported in the phase-timing debug log.
         _download_time: Seconds spent actually transferring the file (all
@@ -153,6 +159,7 @@ class Track(Media):
     # URL and fall back to lower qualities when the CDN serves a broken file.
     client: Client | None = None
     quality: int | None = None
+    _name_suffix: str = ""
     _queue_wait: float = 0.0
     _download_time: float = 0.0
 
@@ -211,13 +218,36 @@ class Track(Media):
     async def preprocess(self):
         """Compute the download path and create the destination directory.
 
+        When another track of this run already has that path, the id is added to
+        the file name: the second file would otherwise replace the first, with
+        both recorded as downloaded.
+
         Also registers the track title in the progress-bar header when the
         track is downloaded as a standalone single.
         """
         self._set_download_path()
+        if not self._claim_destination():
+            self._name_suffix = f" [{clean_filename(str(self.meta.info.id))}]"
+            self._set_download_path()
+            self._claim_destination()
+            logger.warning(
+                "Another track has the same file name as '%s': saving it as %s",
+                self.meta.title,
+                os.path.basename(self.download_path),
+            )
         os.makedirs(self.folder, exist_ok=True)
         if self.is_single:
             add_title(self.meta.title)
+
+    def _claim_destination(self) -> bool:
+        """Reserve :attr:`download_path` for this track.
+
+        Returns:
+            False when it belongs to another track of this run.
+        """
+        me = (self.downloadable.source, str(self.meta.info.id))
+        stem = os.path.splitext(self.download_path)[0]
+        return _destination_owners.setdefault(stem, me) == me
 
     async def _expected_size(self) -> int:
         """Return the download's size for the progress bar, 0 when unknown.
@@ -573,7 +603,8 @@ class Track(Media):
         )
         if c.truncate_to > 0 and len(track_path) > c.truncate_to:
             track_path = track_path[: c.truncate_to]
-        track_path = truncate_str(track_path, MAX_NAME_BYTES - SUFFIX_BYTES)
+        room = MAX_NAME_BYTES - SUFFIX_BYTES - len(self._name_suffix.encode())
+        track_path = truncate_str(track_path, room) + self._name_suffix
 
         self.download_path = os.path.join(
             self.folder,

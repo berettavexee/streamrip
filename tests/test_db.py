@@ -275,6 +275,21 @@ def test_two_tables_cannot_share_a_file(tmp_path_str, read_only):
     with pytest.raises(ValueError, match="two different files"):
         db.Failed(path, read_only=read_only)
 
+    # Nor when an older version managed to create both.
+    conn = sqlite3.connect(path)
+    conn.execute(V0_FAILED)
+    conn.close()
+    for table in (db.Downloads, db.Failed):
+        with pytest.raises(ValueError, match="two different files"):
+            table(path, read_only=read_only)
+
+
+def test_a_success_is_recorded_without_the_failures_database(tmp_path_str):
+    """failed_downloads_enabled = false made every finished track fail."""
+    database = db.Database(db.Downloads(os.path.join(tmp_path_str, "d")), db.Dummy())
+    database.set_downloaded("deezer", "1")
+    assert database.downloaded("deezer", "1")
+
 
 # ── Identity ─────────────────────────────────────────────────────────────────
 

@@ -36,6 +36,8 @@ class Album(Media):
         download_extras: Fetches files that accompany the audio (Qobuz
             booklets). Run by :meth:`download` rather than while resolving, so
             that an album rejected by the discography filters gets none.
+        item: ``(source, "album", id)``, the album's row among the failed
+            downloads.
     """
 
     meta: AlbumMetadata
@@ -45,6 +47,30 @@ class Album(Media):
     folder: str
     db: Database
     download_extras: Callable[[], Awaitable[None]] | None = None
+    item: tuple[str, str, str] | None = None
+
+    async def rip(self, stats: DownloadStats | None = None) -> None:
+        """Download the album, and record whether it is still to be repaired.
+
+        This is about the album itself: a track that fails does not raise here
+        and is recorded on its own.
+
+        Args:
+            stats: Optional accumulator, see :meth:`Media.rip`.
+
+        Raises:
+            Exception: Whatever kept the album from being processed, after
+                recording it so that ``rip repair`` can retry it.
+        """
+        try:
+            # Not super(): slots=True recreates the class, which breaks it.
+            await Media.rip(self, stats)
+        except Exception:
+            if self.item is not None:
+                self.db.set_failed(*self.item)
+            raise
+        if self.item is not None:
+            self.db.clear_failed(*self.item)
 
     async def preprocess(self):
         """Register the album title in the progress-bar header."""
@@ -112,8 +138,8 @@ class PendingAlbum(Pending):
 
         An album that cannot be resolved is recorded as failed, so that
         ``rip repair`` can retry it: none of its tracks is known at that point,
-        so nothing else would. Its failure is cleared once it resolves, and its
-        tracks then record their own.
+        so nothing else would. An earlier failure is only cleared once the
+        album is processed, see :meth:`Album.rip`.
 
         Returns:
             A fully initialised :class:`Album`, or ``None`` when the album is
@@ -131,7 +157,7 @@ class PendingAlbum(Pending):
         if album is None:
             self.db.set_failed(*item)
         else:
-            self.db.clear_failed(*item)
+            album.item = item
         return album
 
     async def _resolve(self) -> Album | None:

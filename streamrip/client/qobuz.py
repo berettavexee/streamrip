@@ -23,10 +23,13 @@ from .downloadable import BasicDownloadable, Downloadable
 
 logger = logging.getLogger("streamrip")
 
-# Query parameters that carry a credential or are derived from one. They reach
+# Query parameters that carry a credential, are derived from one, or name the
+# account. They reach
 # log lines and error messages through the params dict; Qobuz takes the
 # password and user_auth_token as URL query parameters, not a header.
-_SECRET_PARAMS = frozenset({"password", "user_auth_token", "request_sig"})
+_SECRET_PARAMS = frozenset(
+    {"email", "user_id", "password", "user_auth_token", "request_sig"}
+)
 
 
 def _masked(params: dict) -> dict:
