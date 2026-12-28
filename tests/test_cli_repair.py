@@ -24,7 +24,7 @@ def _no_logging_during_invoke():
     Every test here trips it: asyncio.run(), inside the `coro` decorator every
     async command is wrapped in, logs "Using selector: ..." at DEBUG on each
     invocation. click 8.2 reworked CliRunner and no longer breaks this way, but
-    poetry.lock pins 8.1, which is what CI installs.
+    uv.lock pins 8.1, which is what CI installs.
     """
     logging.disable(logging.CRITICAL)
     yield
