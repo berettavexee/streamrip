@@ -225,9 +225,7 @@ class Main:
             for p, result in zip(self.pending, results):
                 if isinstance(result, Exception):
                     logger.error("Failed to resolve %s: %s", p, result)
-                    if p.outcome is not None:
-                        p.outcome.fail()
-                    else:
+                    if p.outcome is None:  # else see resolve_pending
                         self.database.record_error("", "item", str(p))
                 elif result is not None:
                     new_media.append(result)
@@ -258,8 +256,12 @@ class Main:
         for item, result in zip(self.media, results):
             if isinstance(result, Exception):
                 logger.error(f"Error processing media item: {result}")
-                # Everything else has recorded itself, see Media.rip.
-                if item.outcome is None and not isinstance(item, Track):
+                # Media.rip and Track.rip have normally recorded it already;
+                # counting the same item twice changes nothing.
+                o = item.outcome
+                if o is not None:
+                    self.database.record_error(o.source, o.kind, o.id)
+                elif not isinstance(item, Track):
                     self.database.record_error("", type(item).__name__, str(id(item)))
 
         # Stop the Live display before printing so the summary is never rendered
@@ -308,7 +310,12 @@ class Main:
         # Ensure all client sessions are closed
         for client in self.clients.values():
             if hasattr(client, "session"):
-                await client.session.close()
+                try:
+                    await client.session.close()
+                except Exception as e:
+                    # The rest must still be cleaned up, and the error that
+                    # ended the session, if any, must not be replaced.
+                    logger.warning("Could not close a connection: %s", e)
 
         # close global progress bar manager
         clear_progress()
@@ -316,4 +323,3 @@ class Main:
         # may be able to share downloaded artwork in the same `rip` session
         # We don't know that a cover will not be used again until end of execution
         remove_artwork_tempdirs()
-        self.destinations.close()

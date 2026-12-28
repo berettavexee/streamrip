@@ -34,7 +34,9 @@ class DestinationAllocator:
 
         Returns:
             A normalized absolute stem. `realpath` also resolves existing
-            symlinked parents and `normcase` handles case-insensitive systems.
+            symlinked parents. `normcase` ignores the case on Windows only:
+            on macOS or an exFAT drive, `Song` and `song` get different keys
+            although they are the same file.
         """
         stem = os.path.splitext(path)[0]
         return os.path.normcase(os.path.realpath(os.path.abspath(stem)))
@@ -93,8 +95,3 @@ class DestinationAllocator:
             label = f"{digest}-{truncate_str(label, max(0, budget - 13))}"
         suffix = f" [{marker}{label}]"
         return truncate_str(suffix, MAX_NAME_BYTES - SUFFIX_BYTES)
-
-    def close(self) -> None:
-        """Release all ownership and lock state at the end of a session."""
-        self._owners.clear()
-        self._locks.clear()

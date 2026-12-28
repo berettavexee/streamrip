@@ -175,12 +175,13 @@ class Media(ABC):
             await self.preprocess()
             await self.download(stats)
             await self.postprocess()
+            # In the try: when the success cannot be recorded, it is a failure.
+            if self.outcome is not None:
+                self.outcome.succeed()
         except Exception:
             if self.outcome is not None:
                 self.outcome.fail()
             raise
-        if self.outcome is not None:
-            self.outcome.succeed()
 
     @abstractmethod
     async def preprocess(self):
@@ -270,8 +271,17 @@ async def resolve_pending(
 
     Returns:
         What :meth:`Pending.resolve` returned, ready for :meth:`Media.rip`.
+
+    Raises:
+        Exception: An error that :meth:`Pending.resolve` did not foresee, after
+            recording it: collections only log what their items raise.
     """
-    media = await pending.resolve()
+    try:
+        media = await pending.resolve()
+    except Exception:
+        if pending.outcome is not None:
+            pending.outcome.fail()
+        raise
     if media is not None:
         media.destinations = destinations
         media.outcome = pending.outcome

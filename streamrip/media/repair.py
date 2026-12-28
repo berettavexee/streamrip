@@ -23,6 +23,7 @@ class RepairTransaction:
         self.database = database
         self._failed_items: list[Identity] = []
         self._marked: list[tuple[Identity, str]] = []
+        self._named: set[str] = set()
         self._active = False
 
     def begin(self, failed_items: list[Identity]) -> None:
@@ -56,6 +57,12 @@ class RepairTransaction:
             if mark not in removed:
                 self.database.downloads.remove(source=row_source, id=item_id)
                 removed.add(mark)
+        # Ids that some service has already recorded under its own name.
+        self._named = {
+            item_id
+            for _, item_id in removed
+            if self.database.downloads.contains(id=item_id)
+        }
 
     def finish(self) -> int:
         """Restore marks that are still needed and count persistent repairs.
@@ -71,10 +78,20 @@ class RepairTransaction:
         marks: dict[tuple[str, str], list[Identity]] = {}
         for identity, row_source in self._marked:
             marks.setdefault((row_source, identity[2]), []).append(identity)
+        # A track of an album or playlist being repaired has no failure row of
+        # its own: its success shows as a new row. To be read before restoring.
+        newly_named = {
+            item_id
+            for _, item_id in marks
+            if item_id not in self._named
+            and self.database.downloads.contains(id=item_id)
+        }
         for (row_source, item_id), identities in marks.items():
             # A legacy row can be shared by equal ids from several services.
             # Restore it only when every dependent retry still failed: one
             # success makes the global mark skip that successful id elsewhere.
+            if row_source == db.UNKNOWN_SOURCE and item_id in newly_named:
+                continue
             if all(
                 self.database.failed.contains(
                     source=source, media_type=kind, id=failed_id

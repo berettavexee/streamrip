@@ -430,8 +430,9 @@ class Database:
             media_type: Entity type (e.g. ``"track"``, ``"album"``).
             id: Platform-specific identifier of the failed item.
         """
-        self.failed.add((source, media_type, id))
+        # First: writing to the table can fail (locked, disk full).
         self.record_error(source, media_type, id)
+        self.failed.add((source, media_type, id))
 
     def record_error(self, source: str, media_type: str, id: str):
         """Count a failure for this run only.

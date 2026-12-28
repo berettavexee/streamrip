@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import sqlite3
 import ssl
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -22,12 +23,15 @@ from streamrip.media import (
     Media,
     PendingAlbum,
     PendingPlaylist,
+    PendingPlaylistTrack,
     PendingSingle,
+    PendingTrack,
     Playlist,
     Track,
     UserFavorites,
 )
 from streamrip.media.destinations import DestinationAllocator
+from streamrip.media.media import ItemOutcome
 from streamrip.metadata import AlbumMetadata, Covers, TrackMetadata
 from streamrip.rip import cli
 from streamrip.rip.main import Main
@@ -238,9 +242,6 @@ def test_destination_allocators_are_session_local(tmp_path):
     assert not first.claim(alias, ("qobuz", "2"))
     assert second.claim(alias, ("qobuz", "2"))
 
-    first.close()
-    assert first.claim(alias, ("qobuz", "2"))
-
 
 async def test_tracks_that_a_conversion_brings_together_share_a_lock():
     """song.flac and song.mp3 both become song.mp3."""
@@ -437,6 +438,92 @@ async def test_a_failure_after_success_restores_the_persistent_retry_row(config)
         await track.rip()
 
     assert database.get_failed_downloads() == [("deezer", "track", "7")]
+
+
+@pytest.mark.parametrize("error", [None, OSError("network")])
+async def test_an_outcome_that_cannot_be_recorded_is_still_counted(config, error):
+    """A locked database used to give a run without errors, and exit code 0."""
+    main = Main(config)
+    locked = sqlite3.OperationalError("database is locked")
+    main.database.failed = MagicMock(
+        add=MagicMock(side_effect=locked), remove=MagicMock(side_effect=locked)
+    )
+    playlist = Playlist("P", config, _client(), [])
+    playlist.outcome = ItemOutcome(main.database, "deezer", "playlist", "1")
+    main.media = [playlist]
+
+    with patch.object(Playlist, "download", AsyncMock(side_effect=error)):
+        await main.rip()
+
+    assert main.failures == 1
+
+
+async def test_a_rip_that_does_not_record_its_failure_is_counted(config):
+    main = Main(config)
+    outcome = ItemOutcome(main.database, "deezer", "album", "1")
+    main.media = [MagicMock(rip=AsyncMock(side_effect=OSError), outcome=outcome)]
+    await main.rip()
+    assert main.failures == 1
+
+
+@pytest.mark.parametrize("collection", ["album", "playlist"])
+async def test_an_unforeseen_error_on_a_track_is_kept_for_repair(config, collection):
+    """The collection only logged it, and the track disappeared without a trace."""
+    database = Main(config).database
+    if collection == "album":
+        track = PendingTrack("5", MagicMock(), _client(), config, "", database, None)
+        media = Album(MagicMock(), [track], config, "", database)
+    else:
+        track = PendingPlaylistTrack("5", _client(), config, "", "P", 1, database)
+        media = Playlist("P", config, _client(), [track])
+
+    with patch.object(type(track), "resolve", AsyncMock(side_effect=RuntimeError)):
+        await media.download()
+
+    assert database.get_failed_downloads() == [("deezer", "track", "5")]
+    assert len(database.session_failures) == 1
+
+
+async def test_a_cancelled_playlist_stops_its_downloads(config):
+    """They went on while the session was closing its connections."""
+    running = set()
+    all_running = asyncio.Event()
+
+    async def rip(_stats):
+        running.add(asyncio.current_task())
+        if len(running) == 20:
+            all_running.set()
+        await asyncio.Event().wait()
+
+    async def never():
+        await asyncio.Event().wait()
+
+    tracks = [
+        MagicMock(resolve=AsyncMock(return_value=MagicMock(rip=rip))) for _ in range(20)
+    ]
+    tracks.append(MagicMock(resolve=never))  # the second batch
+    download = asyncio.create_task(Playlist("P", config, _client(), tracks).download())
+    await all_running.wait()
+
+    download.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await download
+
+    assert all(task.done() for task in running)
+    assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+async def test_a_connection_that_cannot_be_closed_does_not_keep_the_others(config):
+    main = Main(config)
+    broken, other = main.clients["qobuz"], main.clients["tidal"]
+    broken.session = MagicMock(close=AsyncMock(side_effect=OSError("reset")))
+    other.session = MagicMock(close=AsyncMock())
+
+    with pytest.raises(ValueError, match="the real error"):
+        async with main:
+            raise ValueError("the real error")
+
+    other.session.close.assert_awaited_once()
 
 
 @pytest.mark.usefixtures("_quiet")

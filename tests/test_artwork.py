@@ -95,6 +95,19 @@ def test_remove_tempdirs_deletes_existing(tmp_path):
     assert not os.path.exists(d)
 
 
+def test_a_folder_that_cannot_be_removed_does_not_keep_the_others(
+    tmp_path, monkeypatch
+):
+    """It also used to replace the error that ended the session."""
+    remove = MagicMock(side_effect=PermissionError("busy"))
+    monkeypatch.setattr(artwork_module.shutil, "rmtree", remove)
+    artwork_module._artwork_tempdirs.update({str(tmp_path / "a"), str(tmp_path / "b")})
+
+    remove_artwork_tempdirs()
+
+    assert remove.call_count == 2
+
+
 def test_remove_tempdirs_ignores_missing():
     artwork_module._artwork_tempdirs.add("/nonexistent/path/xyz")
     remove_artwork_tempdirs()  # must not raise

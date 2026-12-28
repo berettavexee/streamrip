@@ -268,6 +268,28 @@ def test_a_shared_legacy_mark_is_not_restored_after_any_success(tmp_path):
     assert failed.all() == [("qobuz", "track", "7")]
 
 
+@pytest.mark.parametrize("child_succeeds", [True, False])
+def test_a_legacy_mark_and_the_track_of_a_repaired_album(tmp_path, child_succeeds):
+    """The track has no failure row of its own to tell that it succeeded."""
+    downloads = db.Downloads(str(tmp_path / "downloads.db"))
+    failed = db.Failed(str(tmp_path / "failed.db"))
+    failed.add(("deezer", "track", "7"))
+    failed.add(("qobuz", "album", "42"))
+    downloads.add(("deezer", "7"))
+    downloads.add((db.UNKNOWN_SOURCE, "7"))
+    database = db.Database(downloads, failed)
+    repairs = RepairTransaction(database)
+
+    repairs.begin(failed.all())
+    if child_succeeds:
+        database.set_downloaded("qobuz", "7")
+        database.clear_failed("qobuz", "album", "42")
+    repairs.finish()
+
+    assert database.downloaded("deezer", "7")
+    assert database.downloaded("tidal", "7") is not child_succeeds
+
+
 def test_an_interrupted_repair_keeps_the_downloads_table(tmp_path, cfg, main):
     failed_path = str(tmp_path / "failed.db")
     downloads_path = str(tmp_path / "downloads.db")

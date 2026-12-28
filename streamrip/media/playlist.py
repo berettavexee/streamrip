@@ -242,27 +242,36 @@ class Playlist(Media):
         with progress.resolving(resolve_desc, bars):
             resolved = await resolve_batch(batches[0])
         rip_tasks: list[asyncio.Task] = []
+        next_task: asyncio.Task | None = None
 
-        for i in range(len(batches)):
-            # Kick off next batch resolution concurrently with current downloads.
-            next_task = (
-                asyncio.create_task(resolve_batch(batches[i + 1]))
-                if i + 1 < len(batches)
-                else None
-            )
-            # Start each resolved track's download immediately — don't wait for
-            # the whole batch to finish before moving on.  The global semaphore
-            # caps concurrency; batch-N+1 slots can start filling as batch-N
-            # tracks complete, eliminating idle time at batch boundaries.
-            for track in resolved:
-                rip_tasks.append(asyncio.create_task(safe_rip(track)))
-            if next_task is not None:
-                with progress.resolving(resolve_desc, bars):
-                    resolved = await next_task
-            else:
-                resolved = []
+        try:
+            for i in range(len(batches)):
+                # Kick off next batch resolution concurrently with current downloads.
+                next_task = (
+                    asyncio.create_task(resolve_batch(batches[i + 1]))
+                    if i + 1 < len(batches)
+                    else None
+                )
+                # Start each resolved track's download immediately — don't wait for
+                # the whole batch to finish before moving on.  The global semaphore
+                # caps concurrency; batch-N+1 slots can start filling as batch-N
+                # tracks complete, eliminating idle time at batch boundaries.
+                for track in resolved:
+                    rip_tasks.append(asyncio.create_task(safe_rip(track)))
+                if next_task is not None:
+                    with progress.resolving(resolve_desc, bars):
+                        resolved = await next_task
+                else:
+                    resolved = []
 
-        await asyncio.gather(*rip_tasks)
+            await asyncio.gather(*rip_tasks)
+        finally:
+            # Cancelled while waiting for a batch: the downloads must not go on
+            # once the session closes its connections.
+            running = [t for t in (*rip_tasks, next_task) if t and not t.done()]
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
 
 
 @dataclass(slots=True)

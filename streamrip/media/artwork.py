@@ -105,6 +105,8 @@ def remove_artwork_tempdirs():
             shutil.rmtree(path)
         except FileNotFoundError:
             pass
+        except OSError as e:
+            logger.warning("Could not remove the temporary folder %s: %s", path, e)
         _artwork_tempdirs.discard(path)
 
 
