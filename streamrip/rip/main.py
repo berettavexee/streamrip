@@ -1,10 +1,7 @@
 import asyncio
-import json
 import logging
 import platform
 import time
-
-import aiofiles
 
 from .. import db
 from ..client import Client, DeezerClient, QobuzClient, SoundcloudClient, TidalClient
@@ -20,7 +17,6 @@ from ..media import (
 )
 from ..media.destinations import DestinationAllocator
 from ..media.media import DownloadStats, resolve_pending
-from ..metadata import SearchResults
 from ..progress import clear_progress
 from .parse_url import URL, _pending_from_type, parse_url
 from .prompter import get_prompter
@@ -37,7 +33,6 @@ class Main:
     * Logs in to Clients and prompts for credentials
     * Handles output logging
     * Handles downloading Media
-    * Handles interactive search
 
     User input (urls) -> Main --> Download files & Output messages to terminal
     """
@@ -273,158 +268,25 @@ class Main:
         dry_run = self.config.session.cli.dry_run
         # stats only counts the tracks that failed while downloading.
         stats.tracks_failed = max(stats.tracks_failed, self.failures)
-        console.print(self._format_summary(stats, elapsed, dry_run=dry_run))
-
-    @staticmethod
-    def _format_summary(
-        stats: DownloadStats, elapsed: float, dry_run: bool = False
-    ) -> str:
-        """Build a Rich-markup summary line for the end of a rip session.
-
-        Args:
-            stats: Accumulated download metrics.
-            elapsed: Total wall-clock time in seconds.
-            dry_run: When True, labels the summary as a dry run and omits size.
-
-        Returns:
-            A Rich markup string ready to pass to console.print().
-        """
-        s = int(elapsed)
-        time_str = f"{s // 60}m {s % 60:02d}s" if s >= 60 else f"{s}s"
-
-        if dry_run:
-            parts = [
-                "[dim][DRY RUN][/dim]",
-                f"[green]✔ {stats.tracks_downloaded} tracks matched[/green]",
-            ]
-            if stats.tracks_failed:
-                parts.append(f"[red]✘ {stats.tracks_failed} errors[/red]")
-            parts.append(f"[yellow]⏱ {time_str}[/yellow]")
-            return "  ".join(parts)
-
-        n = stats.bytes_downloaded
-        if n >= 1_000_000_000:
-            size_str = f"{n / 1_000_000_000:.2f} GB"
-        elif n >= 1_000_000:
-            size_str = f"{n / 1_000_000:.1f} MB"
-        else:
-            size_str = f"{n / 1_000:.0f} KB"
-
-        parts = [f"[green]✔ {stats.tracks_downloaded} tracks[/green]"]
-        if stats.tracks_failed:
-            parts.append(f"[red]✘ {stats.tracks_failed} errors[/red]")
-        parts += [f"[blue]↓ {size_str}[/blue]", f"[yellow]⏱ {time_str}[/yellow]"]
-        return "  ".join(parts)
-
-    async def search_interactive(self, source: str, media_type: str, query: str):
-        client = await self.get_logged_in_client(source)
-
-        with console.status(f"[bold]Searching {source}", spinner="dots"):
-            pages = await client.search(media_type, query, limit=100)
-            if len(pages) == 0:
-                console.print(f"[red]No search results found for query {query}")
-                return
-            search_results = SearchResults.from_pages(source, media_type, pages)
-
-        if platform.system() == "Windows":  # simple term menu not supported for windows
-            from pick import pick
-
-            choices = pick(
-                search_results.results,
-                title=(
-                    f"{source.capitalize()} {media_type} search.\n"
-                    "Press SPACE to select, RETURN to download, CTRL-C to exit."
-                ),
-                multiselect=True,
-                min_selection_count=1,
-            )
-            assert isinstance(choices, list)
-
-            await self.add_all_by_id(
-                [(source, media_type, item.id) for item, _ in choices],
-            )
-
-        else:
-            from simple_term_menu import TerminalMenu
-
-            menu = TerminalMenu(
-                search_results.summaries(),
-                preview_command=search_results.preview,
-                preview_size=0.5,
-                title=(
-                    f"Results for {media_type} '{query}' from {source.capitalize()}\n"
-                    "SPACE - select, ENTER - download, ESC - exit"
-                ),
-                cycle_cursor=True,
-                clear_screen=True,
-                multi_select=True,
-            )
-            chosen_ind = menu.show()
-            if chosen_ind is None:
-                console.print("[yellow]No items chosen. Exiting.")
-            else:
-                choices = search_results.get_choices(chosen_ind)
-                await self.add_all_by_id(
-                    [(source, item.media_type(), item.id) for item in choices],
-                )
-
-    async def search_take_first(self, source: str, media_type: str, query: str):
-        client = await self.get_logged_in_client(source)
-        with console.status(f"[bold]Searching {source}", spinner="dots"):
-            pages = await client.search(media_type, query, limit=1)
-
-        if len(pages) == 0:
-            console.print(f"[red]No search results found for query {query}")
-            return
-
-        search_results = SearchResults.from_pages(source, media_type, pages)
-        if not search_results.results:
-            console.print(f"[red]No search results found for query {query}")
-            return
-        first = search_results.results[0]
-        await self.add_by_id(source, first.media_type(), first.id)
-
-    async def search_output_file(
-        self, source: str, media_type: str, query: str, filepath: str, limit: int
-    ):
-        client = await self.get_logged_in_client(source)
-        with console.status(f"[bold]Searching {source}", spinner="dots"):
-            pages = await client.search(media_type, query, limit=limit)
-
-        if len(pages) == 0:
-            console.print(f"[red]No search results found for query {query}")
-            return
-
-        search_results = SearchResults.from_pages(source, media_type, pages)
-        file_contents = json.dumps(search_results.as_list(source), indent=4)
-        async with aiofiles.open(filepath, "w") as f:
-            await f.write(file_contents)
-
-        console.print(
-            f"Wrote [purple]{len(search_results.results)}[/purple] results to [cyan]{filepath} as JSON!"
-        )
+        console.print(stats.summary(elapsed, dry_run=dry_run))
 
     async def resolve_lastfm(self, playlist_url: str):
         """Resolve a last.fm playlist."""
-        c = self.config.session.lastfm
-        client = await self.get_logged_in_client(c.source)
-
-        if len(c.fallback_source) > 0:
-            fallback_client = await self.get_logged_in_client(c.fallback_source)
-        else:
-            fallback_client = None
-
-        pending_playlist = PendingLastfmPlaylist(
-            playlist_url,
-            client,
-            fallback_client,
-            self.config,
-            self.database,
-        )
-        await self._resolve_playlist(pending_playlist)
+        await self._resolve_track_list(PendingLastfmPlaylist, playlist_url)
 
     async def resolve_csv(self, path: str):
-        """Resolve a local CSV track list with the configured source fallback."""
+        """Resolve a local CSV track list."""
+        await self._resolve_track_list(PendingCsvPlaylist, path)
+
+    async def _resolve_track_list(
+        self, pending_type: type[PendingLastfmPlaylist], location: str
+    ):
+        """Resolve a list of titles, matched on the configured sources.
+
+        Args:
+            pending_type: What reads the list.
+            location: Its URL or path.
+        """
         c = self.config.session.lastfm
         client = await self.get_logged_in_client(c.source)
         fallback_client = (
@@ -432,16 +294,9 @@ class Main:
             if c.fallback_source
             else None
         )
-        pending_playlist = PendingCsvPlaylist(
-            path,
-            client,
-            fallback_client,
-            self.config,
-            self.database,
+        pending = pending_type(
+            location, client, fallback_client, self.config, self.database
         )
-        await self._resolve_playlist(pending_playlist)
-
-    async def _resolve_playlist(self, pending: Pending):
         playlist = await resolve_pending(pending, self.destinations)
         if playlist is not None:
             self.media.append(playlist)

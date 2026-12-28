@@ -139,7 +139,7 @@ def test_a_newer_config_is_left_alone(user_config, version, monkeypatch):
 
     console = MagicMock()
     monkeypatch.setattr(cli, "console", console)
-    monkeypatch.setattr(cli, "install", MagicMock())
+    monkeypatch.setattr("streamrip.rip.logging_setup.install", MagicMock())
     CliRunner().invoke(cli.rip, ["--config-path", str(user_config), "url", "x"])
 
     printed = " ".join(str(c.args[0]) for c in console.print.call_args_list)

@@ -50,6 +50,7 @@ The main evolutions focus on Deezer and the following areas:
 - Qobuz favorites are read from the field named after the requested type, and past 500 items.
 - Long titles leave room for the extension and the temporary suffixes, and each folder name is limited to 255 bytes. Long Japanese, Chinese or Korean titles used to fail.
 - `rip file`, `search`, `id`, `lastfm` and `database browse` stop cleanly when the config cannot be read.
+- Every command that logs in explains what to do about an SSL certificate error. Only `rip url` and `rip file` did; the others ended in a traceback.
 - A SoundCloud stream without segments is reported as an error instead of recursing until Python gives up.
 - Booklets and Qobuz sidecars follow the user's umask instead of being private, and booklets can be saved on filesystems without hard links (exFAT).
 - The config is written to a temporary file that then replaces it, so an interrupted write no longer corrupts it.

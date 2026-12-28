@@ -218,6 +218,7 @@ def test_csv_cli_options_and_rip_workflow(tmp_path):
     main.__aenter__ = AsyncMock(return_value=main)
     main.__aexit__ = AsyncMock(return_value=None)
     main.resolve_csv = AsyncMock()
+    main.resolve = AsyncMock()
     main.rip = AsyncMock()
 
     with patch("streamrip.rip.cli.Main", return_value=main):
