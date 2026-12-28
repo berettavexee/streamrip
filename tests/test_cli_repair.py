@@ -47,6 +47,7 @@ def cfg():
     c.session.database.failed_downloads_path = "/db/failed.db"
     c.session.database.downloads_path = "/db/downloads.db"
     c.session.filepaths.add_singles_to_folder = False
+    c.session.cli.dry_run = False
     return c
 
 
@@ -54,6 +55,7 @@ def cfg():
 def main():
     """An async-context-manager stand-in for Main."""
     instance = MagicMock()
+    instance.failures = 0
     instance.add_all_by_id = AsyncMock()
     instance.resolve = AsyncMock()
     instance.rip = AsyncMock()
@@ -111,6 +113,12 @@ def test_repair_clears_only_the_items_that_succeeded(cfg, main):
     assert [c.kwargs["id"] for c in failed_db.remove.call_args_list] == ["1", "3"]
     assert "Repaired 2/3" in result.printed
     assert "1 item(s) failed again" in result.printed
+
+
+def test_repair_exits_with_a_code_when_an_item_fails_again(cfg, main):
+    main.failures = 1
+    result, _, _ = _run(cfg, main, FAILED_ROWS, downloaded_ids={"1", "3"})
+    assert result.exit_code == 3
 
 
 def test_repair_reports_full_success_without_a_warning(cfg, main):
@@ -178,7 +186,7 @@ def test_repair_returns_early_without_a_config(main):
     with patch("streamrip.rip.cli.Main", return_value=main):
         result = CliRunner().invoke(repair, ["--yes"], obj={"config": None})
 
-    assert result.exit_code == 0
+    assert result.exit_code == 1
     main.add_all_by_id.assert_not_awaited()
 
 

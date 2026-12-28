@@ -3,6 +3,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass
+from weakref import WeakValueDictionary
 
 import aiohttp
 import requests
@@ -78,6 +79,28 @@ def _is_bad_file_error(error: Exception) -> bool:
     return status in (404, 410)
 
 
+_destination_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def _destination_lock(path: str) -> asyncio.Lock:
+    """Return the lock that covers everything done to one output file.
+
+    Two items of a run can lead to the same file. Downloadable serialises the
+    transfers, but not the tagging and conversion that follow: without this, the
+    second download replaces the file while the first is being tagged.
+
+    Args:
+        path: The path of the downloaded file, before any conversion.
+
+    Returns:
+        A lock shared by every track with this path, freed with its last user.
+    """
+    lock = _destination_locks.get(path)
+    if lock is None:
+        lock = _destination_locks[path] = asyncio.Lock()
+    return lock
+
+
 @dataclass(slots=True)
 class Track(Media):
     """A single audio track ready for download and tagging.
@@ -140,9 +163,21 @@ class Track(Media):
                 return
             try:
                 await self.preprocess()
-                await self.download()
-                t0 = time.monotonic()
-                await self.postprocess()
+                lock = _destination_lock(self.download_path)
+                had_to_wait = lock.locked()
+                async with lock:
+                    if had_to_wait and self.db.downloaded(self.meta.info.id):
+                        logger.info(
+                            "Skipping '%s': the same track was just downloaded to %s",
+                            self.meta.title,
+                            self.folder,
+                        )
+                        if self.is_single:
+                            remove_title(self.meta.title)
+                        return
+                    await self.download()
+                    t0 = time.monotonic()
+                    await self.postprocess()
                 logger.debug(
                     "Phase timing for '%s': queue wait %.2fs, download %.2fs, "
                     "postprocess %.2fs",
@@ -702,7 +737,8 @@ class PendingSingle(Pending):
             else:
                 folder = parent
 
-            os.makedirs(folder, exist_ok=True)
+            if not config.cli.dry_run:
+                os.makedirs(folder, exist_ok=True)
 
             embedded_cover_path = await download_embed_cover(
                 self.client.session,

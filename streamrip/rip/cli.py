@@ -61,6 +61,25 @@ def _update_notice(latest_version: str) -> str:
     )
 
 
+# Exit code of a run that went to its end, but not every item succeeded. It is
+# not 1, so that a script can tell it from a crash or an unusable config.
+EXIT_ITEMS_FAILED = 3
+
+
+def _exit_on_failures(ctx: click.Context, main: Main) -> None:
+    """End the command with a non-zero code when an item failed.
+
+    Args:
+        ctx: The command's context.
+        main: The finished session.
+
+    Raises:
+        click.exceptions.Exit: With ``EXIT_ITEMS_FAILED``, if anything failed.
+    """
+    if main.failures:
+        ctx.exit(EXIT_ITEMS_FAILED)
+
+
 def coro(f):
     @wraps(f)
     def wrapper(*args, **kwargs):
@@ -307,7 +326,7 @@ async def url(ctx, urls):
       https://soundcloud.com/artist/track
     """
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
 
     try:
         with ctx.obj["config"] as cfg:
@@ -342,11 +361,14 @@ async def url(ctx, urls):
 
                     console.print(Markdown(notes))
 
+            _exit_on_failures(ctx, main)
+
     except aiohttp.ClientConnectorCertificateError as e:
         from ..utils.ssl_utils import print_ssl_error_help
 
         console.print(f"[red]SSL Certificate verification error: {e}[/red]")
         print_ssl_error_help()
+        ctx.exit(1)
 
 
 @rip.command()
@@ -365,7 +387,7 @@ async def file(ctx, path):
         rip file urls.txt
     """
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
     try:
         with ctx.obj["config"] as cfg:
             async with Main(cfg) as main:
@@ -398,11 +420,13 @@ async def file(ctx, path):
 
                 await main.resolve()
                 await main.rip()
+            _exit_on_failures(ctx, main)
     except aiohttp.ClientConnectorCertificateError as e:
         from ..utils.ssl_utils import print_ssl_error_help
 
         console.print(f"[red]SSL Certificate verification error: {e}[/red]")
         print_ssl_error_help()
+        ctx.exit(1)
 
 
 @rip.command()
@@ -613,7 +637,7 @@ def database_browse(ctx, table):
     from rich.table import Table
 
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
     cfg: Config = ctx.obj["config"]
 
     if table.lower() == "downloads":
@@ -665,7 +689,7 @@ def database_clear(ctx, table, yes):
         * all: both
     """
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
     cfg: Config = ctx.obj["config"]
 
     choice = table.lower()
@@ -721,7 +745,7 @@ async def repair(ctx, yes, flat):
     the download folder instead.
     """
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
 
     if not ctx.obj["config"].session.database.downloads_enabled:
         raise click.UsageError(
@@ -790,12 +814,16 @@ async def repair(ctx, yes, flat):
                 if item_id not in repaired:
                     downloads_db.add((item_id,))
 
+        if cfg.session.cli.dry_run:
+            return
+
         console.print(f"[green]Repaired {len(repaired)}/{len(failed_items)} item(s).")
         if len(repaired) < len(failed_items):
             console.print(
                 f"[yellow]{len(failed_items) - len(repaired)} item(s) failed again "
                 "and are still logged. Run [bold]rip repair[/bold] to try again."
             )
+        _exit_on_failures(ctx, main)
 
 
 @rip.command()
@@ -831,7 +859,7 @@ async def search(ctx, first, output_file, num_results, source, media_type, query
         rip search qobuz album 'rumours'
     """
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
     if first and output_file:
         console.print("Cannot choose --first and --output-file!")
         return
@@ -847,6 +875,7 @@ async def search(ctx, first, output_file, num_results, source, media_type, query
                 await main.search_interactive(source, media_type, query)
             await main.resolve()
             await main.rip()
+        _exit_on_failures(ctx, main)
 
 
 @rip.command()
@@ -872,7 +901,7 @@ async def csv(ctx, source, fallback_source, path):
     """
     config = ctx.obj["config"]
     if config is None:
-        return
+        ctx.exit(1)
     if source is not None:
         config.session.lastfm.source = source
     if fallback_source is not None:
@@ -885,6 +914,7 @@ async def csv(ctx, source, fallback_source, path):
                 console.print(str(exc), style="red")
                 ctx.exit(1)
             await main.rip()
+        _exit_on_failures(ctx, main)
 
 
 @rip.command()
@@ -901,7 +931,7 @@ async def lastfm(ctx, source, fallback_source, url):
     """Download tracks from a last.fm playlist."""
     config = ctx.obj["config"]
     if config is None:
-        return
+        ctx.exit(1)
     if source is not None:
         config.session.lastfm.source = source
     if fallback_source is not None:
@@ -910,6 +940,7 @@ async def lastfm(ctx, source, fallback_source, url):
         async with Main(cfg) as main:
             await main.resolve_lastfm(url)
             await main.rip()
+        _exit_on_failures(ctx, main)
 
 
 @rip.command()
@@ -921,12 +952,13 @@ async def lastfm(ctx, source, fallback_source, url):
 async def id(ctx, source, media_type, id):
     """Download an item by ID."""
     if ctx.obj["config"] is None:
-        return
+        ctx.exit(1)
     with ctx.obj["config"] as cfg:
         async with Main(cfg) as main:
             await main.add_by_id(source, media_type, id)
             await main.resolve()
             await main.rip()
+        _exit_on_failures(ctx, main)
 
 
 async def latest_streamrip_version(verify_ssl: bool = True) -> tuple[str, str | None]:

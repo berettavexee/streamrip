@@ -31,7 +31,9 @@ The main evolutions focus on Deezer and the following areas:
 - A config written by a newer version is left untouched instead of being rewritten with this version's settings. An older one is saved as `config.toml.v<version>.bak` before it is migrated.
 - A partial download is resumed only when the server identifies the file (strong `ETag` or `Last-Modified`): two versions of the same size could be spliced together.
 - `rip repair` no longer retries tracks that have succeeded since, keeps the record of earlier successes when a retry fails or is interrupted, and refuses `--no-db` instead of altering the databases. Albums that cannot be resolved are recorded too, so it can retry them.
-- Dry runs no longer write to the databases.
+- Dry runs no longer write to the databases, create folders or download covers.
+- A URL given twice is downloaded once, and two items leading to the same file are handled one after the other: the second download could replace the file while the first was being tagged or converted.
+- `rip` exits with a non-zero code on failure: 3 when at least one item failed, 1 when the config cannot be used. It used to exit with 0. The summary also counts items that failed before their download started.
 - The `non_albums` discography filter now removes EPs and singles; it was read but never applied.
 - Cancelling one Deezer request no longer cancels the others waiting for the same data.
 

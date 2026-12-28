@@ -138,6 +138,13 @@ rip csv tracks.csv --source qobuz --fallback-source deezer
 rip --dry-run csv tracks.csv
 ```
 
+### Exit status
+
+Commands that download exit with `0` when everything succeeded and `3` when they
+ran to the end but at least one item failed; `rip repair` retries failed tracks
+and albums. Any other status means the command could not run, for example `1`
+for a config that cannot be read.
+
 ### Resumable downloads
 
 Track downloads use a stable `<filename>.part` file and atomically rename it only

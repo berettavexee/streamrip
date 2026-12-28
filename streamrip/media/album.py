@@ -163,7 +163,8 @@ class PendingAlbum(Pending):
         tracklist = get_album_track_ids(self.client.source, resp)
         folder = self.config.session.downloads.folder
         album_folder = self._album_folder(folder, meta)
-        os.makedirs(album_folder, exist_ok=True)
+        if not self.config.session.cli.dry_run:
+            os.makedirs(album_folder, exist_ok=True)
         embed_cover, _ = await download_artwork(
             self.client.session,
             album_folder,

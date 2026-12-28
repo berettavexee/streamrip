@@ -4,7 +4,7 @@ import logging
 import os
 import sqlite3
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import ClassVar
 
 logger = logging.getLogger("streamrip")
@@ -277,6 +277,8 @@ class Database:
 
     downloads: DatabaseInterface
     failed: DatabaseInterface
+    # What failed during this run, whether or not a table records it.
+    session_failures: set[tuple[str, str, str]] = field(default_factory=set)
 
     def downloaded(self, item_id: str) -> bool:
         """Return ``True`` when *item_id* is recorded in the downloads table.
@@ -300,6 +302,11 @@ class Database:
         """
         self.downloads.add((item_id,))
         self.failed.remove(media_type="track", id=item_id)
+        self.session_failures = {
+            (source, media_type, id)
+            for source, media_type, id in self.session_failures
+            if (media_type, id) != ("track", str(item_id))
+        }
 
     def clear_failed(self, source: str, media_type: str, id: str):
         """Forget the recorded failure of an item, if any.
@@ -310,6 +317,7 @@ class Database:
             id: Platform-specific identifier of the item.
         """
         self.failed.remove(source=source, media_type=media_type, id=id)
+        self.session_failures.discard((source, media_type, str(id)))
 
     def get_failed_downloads(self) -> list[tuple[str, str, str]]:
         """Return all rows from the failed-downloads table.
@@ -329,3 +337,18 @@ class Database:
             id: Platform-specific identifier of the failed item.
         """
         self.failed.add((source, media_type, id))
+        self.record_error(source, media_type, id)
+
+    def record_error(self, source: str, media_type: str, id: str):
+        """Count a failure for this run only.
+
+        For what ``rip repair`` cannot retry (a playlist, an unusable URL) but
+        the summary and the exit code must still report. The same item is
+        counted once, however many times it is recorded.
+
+        Args:
+            source: Service name.
+            media_type: Entity type.
+            id: Identifier of the failed item.
+        """
+        self.session_failures.add((source, media_type, str(id)))

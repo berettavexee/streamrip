@@ -70,11 +70,13 @@ class PendingLabel(Pending):
             resp = await self.client.get_metadata(self.id, "label")
         except NonStreamableError as e:
             logger.error(f"Error resolving Label: {e}")
+            self.db.record_error(self.client.source, "label", self.id)
             return None
         try:
             meta = LabelMetadata.from_resp(resp, self.client.source)
         except Exception as e:
             logger.error(f"Error resolving Label: {e}")
+            self.db.record_error(self.client.source, "label", self.id)
             return None
         albums = [
             PendingAlbum(album_id, self.client, self.config, self.db)

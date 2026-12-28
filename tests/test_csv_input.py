@@ -212,6 +212,7 @@ def test_csv_cli_options_and_rip_workflow(tmp_path):
     cfg.__enter__.return_value = cfg
     cfg.__exit__.return_value = False
     main = MagicMock()
+    main.failures = 0
     main.__aenter__ = AsyncMock(return_value=main)
     main.__aexit__ = AsyncMock(return_value=None)
     main.resolve_csv = AsyncMock()

@@ -125,4 +125,4 @@ def test_clear_rejects_unknown_table(cfg):
 def test_clear_returns_early_without_a_config():
     result = _invoke(None, ("all", "--yes"), obj_config=None)
 
-    assert result.exit_code == 0
+    assert result.exit_code == 1

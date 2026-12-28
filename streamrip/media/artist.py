@@ -192,6 +192,7 @@ class PendingArtist(Pending):
             logger.error(
                 f"Artist {self.id} not available to stream on {self.client.source} ({e})",
             )
+            self.db.record_error(self.client.source, "artist", self.id)
             return None
 
         try:
@@ -200,6 +201,7 @@ class PendingArtist(Pending):
             logger.error(
                 f"Error building artist metadata: {e}",
             )
+            self.db.record_error(self.client.source, "artist", self.id)
             return None
 
         albums = [

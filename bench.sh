@@ -304,7 +304,9 @@ rows = list(csv.DictReader(open(os.environ["RESULTS"])))
 data = {}
 for r in rows:
     data.setdefault(r["impl"], []).append(r)
-bad = [r for r in rows if r["rc"] != "0"]
+# The fork exits with 3 when a track failed, where upstream exits with 0. The
+# file counts below tell whether that made the runs differ.
+bad = [r for r in rows if r["rc"] not in ("0", "3")]
 if bad:
     print(f"WARNING: {len(bad)} run(s) exited non-zero; timings below are not comparable")
 files = {r["files"] for r in rows}
