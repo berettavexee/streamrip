@@ -41,15 +41,23 @@ to MP3. Method and caveats in [benchmark.MD](benchmark.MD).
 
 ## Installation
 
-First, ensure [Python](https://www.python.org/downloads/) (version 3.12 or greater) and [pip](https://pip.pypa.io/en/stable/installing/) are installed. Then install `ffmpeg`. You may choose not to install this, but some functionality will be limited.
+First, install `ffmpeg`. You may choose not to install this, but some functionality will be limited.
 
-Install this fork directly from the `dev` branch:
+Then install this fork directly from the `dev` branch with [uv](https://docs.astral.sh/uv/getting-started/installation/) (recommended). It keeps `rip` in its own environment and downloads a suitable Python if you do not have one:
+
+```bash
+uv tool install git+https://github.com/berettavexee/streamrip.git@dev
+```
+
+If the `rip` command is not found afterwards, run `uv tool update-shell` and open a new terminal. To update later, run `uv tool upgrade streamrip`.
+
+Alternatively, use [pip](https://pip.pypa.io/en/stable/installation/) with [Python](https://www.python.org/downloads/) 3.12 or greater. If it fails with `externally-managed-environment`, use uv or a virtual environment:
 
 ```bash
 pip3 install git+https://github.com/berettavexee/streamrip.git@dev
 ```
 
-> **Note:** `pip3 install streamrip --upgrade` installs the upstream release from PyPI, not this fork. Use the command above to get the patches listed below.
+> **Note:** installing plain `streamrip`, for example with `pip3 install streamrip --upgrade`, gives you the upstream release from PyPI, not this fork. Use one of the commands above to get the patches listed below.
 
 When you type
 
