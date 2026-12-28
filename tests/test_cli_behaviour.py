@@ -11,7 +11,7 @@ from streamrip import db
 from streamrip.client import Client
 from streamrip.config import Config, set_user_defaults
 from streamrip.exceptions import NonStreamableError
-from streamrip.media import PendingAlbum, PendingSingle, Track
+from streamrip.media import PendingAlbum, PendingPlaylist, PendingSingle, Track
 from streamrip.media import track as track_module
 from streamrip.metadata import AlbumMetadata, Covers, TrackMetadata
 from streamrip.rip import cli
@@ -105,6 +105,35 @@ async def test_tracks_sharing_a_file_are_handled_one_at_a_time(
     once = ["download", "tag", "done"]
     assert events == (once if use_db else once * 2)
     assert not track_module._destination_locks  # nothing is kept afterwards
+
+
+async def test_tracks_that_a_conversion_brings_together_share_a_lock():
+    """song.flac and song.mp3 both become song.mp3."""
+    lock = track_module._destination_lock("/dl/1.5 Song.flac")
+    assert track_module._destination_lock("/dl/1.5 Song.mp3") is lock
+    assert track_module._destination_lock("/dl/1.5 Song 2.flac") is not lock
+
+
+# ── Failures of older versions ───────────────────────────────────────────────
+
+
+async def test_resolving_a_playlist_clears_its_failure_but_not_a_tracks(config):
+    main = Main(config)
+    client = _client()
+    main.database.set_failed("deezer", "playlist", "1")
+    main.database.set_failed("deezer", "track", "1")
+    main.pending = [
+        PendingPlaylist("1", client, config, main.database),
+        PendingSingle("1", client, config, main.database),
+    ]
+    resolve = AsyncMock(return_value=MagicMock())
+    with (
+        patch.object(PendingPlaylist, "resolve", resolve),
+        patch.object(PendingSingle, "resolve", resolve),
+    ):
+        await main.resolve()
+
+    assert main.database.get_failed_downloads() == [("deezer", "track", "1")]
 
 
 # ── Dry runs ─────────────────────────────────────────────────────────────────

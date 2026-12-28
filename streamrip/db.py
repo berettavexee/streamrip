@@ -5,6 +5,7 @@ import os
 import sqlite3
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import ClassVar
 
 logger = logging.getLogger("streamrip")
@@ -91,37 +92,6 @@ class Dummy(DatabaseInterface):
         return []
 
 
-class ReadOnly(DatabaseInterface):
-    """Expose a table without ever changing it.
-
-    Used by dry runs, which must know what is already downloaded but download
-    nothing themselves.
-    """
-
-    def __init__(self, table: DatabaseInterface):
-        """Wrap a table.
-
-        Args:
-            table: The table to read from.
-        """
-        self.table = table
-
-    def create(self):
-        pass
-
-    def contains(self, **items):
-        return self.table.contains(**items)
-
-    def add(self, *_):
-        pass
-
-    def remove(self, **_):
-        pass
-
-    def all(self):
-        return self.table.all()
-
-
 class DatabaseBase(DatabaseInterface):
     """A wrapper for an sqlite database."""
 
@@ -133,14 +103,17 @@ class DatabaseBase(DatabaseInterface):
     # SQL that reads a version 0 row as a current one (see _migrate).
     legacy_columns: ClassVar[str] = "*"
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, read_only: bool = False):
         """Open the table, creating or migrating it as needed.
 
         Args:
             path: Path to the database file.
+            read_only: Work on a copy in memory, for dry runs. The file is only
+                read: not created, not migrated, and unaware of later changes.
 
         Raises:
-            ValueError: When the path, or the subclass's definition, is empty.
+            ValueError: When the path, or the subclass's definition, is empty,
+                or when the file holds another table instead of this one.
             sqlite3.Error: When the file cannot be opened or migrated. A failed
                 migration leaves it as it was.
         """
@@ -152,12 +125,47 @@ class DatabaseBase(DatabaseInterface):
             raise ValueError("path must not be empty")
 
         self.path = path
-        needs_create = not os.path.exists(self.path)
-        self._conn = sqlite3.connect(self.path)
-        if needs_create:
+        exists = os.path.exists(self.path)
+        if read_only:
+            self._conn = sqlite3.connect(":memory:")
+            if exists:
+                self._load_copy()
+        else:
+            self._conn = sqlite3.connect(self.path)
+
+        tables = self._tables()
+        if tables and self.name not in tables:
+            # The version is stored per file, so two tables cannot share one.
+            self._conn.close()
+            raise ValueError(
+                f"{self.path} has no {self.name!r} table, but contains "
+                f"{', '.join(sorted(tables))}. downloads_path and "
+                "failed_downloads_path must be two different files."
+            )
+        if not exists:
             self.create()
         elif self._version() < SCHEMA_VERSION:
+            if not read_only:
+                self._back_up()
             self._migrate()
+
+    def _load_copy(self):
+        """Copy the file into the connection, without ever writing to it."""
+        source = sqlite3.connect(
+            f"{Path(self.path).absolute().as_uri()}?mode=ro", uri=True
+        )
+        try:
+            source.backup(self._conn)
+        finally:
+            source.close()
+
+    def _tables(self) -> set[str]:
+        """Return the names of the tables in the file."""
+        rows = self._conn.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        )
+        return {name for (name,) in rows}
 
     def __del__(self):
         try:
@@ -187,15 +195,11 @@ class DatabaseBase(DatabaseInterface):
         """Return the schema version stamped in the file, 0 before versions."""
         return self._conn.execute("PRAGMA user_version").fetchone()[0]
 
-    def _migrate(self):
-        """Rebuild a version 0 table with the current columns and constraint.
-
-        SQLite cannot change a constraint in place, so the rows are copied to a
-        new table. The file is first saved as ``<path>.v0.bak``, and the copy is
-        a single transaction: an interrupted migration changes nothing.
+    def _back_up(self):
+        """Save the file as ``<path>.v0.bak`` before it is migrated.
 
         Raises:
-            sqlite3.Error: When the backup or the migration fails.
+            sqlite3.Error: When the backup cannot be written.
         """
         backup_path = f"{self.path}.v0.bak"
         backup = sqlite3.connect(backup_path)
@@ -203,16 +207,24 @@ class DatabaseBase(DatabaseInterface):
             self._conn.backup(backup)
         finally:
             backup.close()
+        logger.info("Saved %s as %s before migrating it", self.path, backup_path)
 
+    def _migrate(self):
+        """Rebuild a version 0 table with the current columns and constraint.
+
+        SQLite cannot change a constraint in place, so the rows are copied to a
+        new table. The copy is a single transaction: an interrupted migration
+        changes nothing.
+
+        Raises:
+            sqlite3.Error: When the migration fails.
+        """
         old = f"{self.name}_v0"
         with self._conn:  # commits, or rolls back on error
             self._conn.execute("BEGIN IMMEDIATE")
             if self._version() >= SCHEMA_VERSION:
                 return  # another process was faster
-            exists = self._conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-                (self.name,),
-            ).fetchone()
+            exists = self.name in self._tables()
             if exists:
                 self._conn.execute(f"ALTER TABLE {self.name} RENAME TO {old}")
             self._create_table()
@@ -222,7 +234,6 @@ class DatabaseBase(DatabaseInterface):
                     f"SELECT {self.legacy_columns} FROM {old} ORDER BY rowid"
                 )
                 self._conn.execute(f"DROP TABLE {old}")
-        logger.info("Migrated %s (previous version: %s)", self.path, backup_path)
 
     def keys(self):
         """Get the column names of the table."""

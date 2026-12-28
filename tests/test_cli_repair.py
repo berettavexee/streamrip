@@ -102,7 +102,7 @@ def _run(cfg, main, failed_rows, downloaded_ids, args=("--yes",)):
 def test_repair_retries_every_failed_item(cfg, main):
     result, _, _ = _run(cfg, main, FAILED_ROWS, downloaded_ids=set())
 
-    assert result.exit_code == 0
+    assert result.exit_code == 3
     main.add_all_by_id.assert_awaited_once_with(FAILED_ROWS)
     main.resolve.assert_awaited_once()
     main.rip.assert_awaited_once()
@@ -111,14 +111,14 @@ def test_repair_retries_every_failed_item(cfg, main):
 def test_repair_counts_only_the_items_that_succeeded(cfg, main):
     result, _, _ = _run(cfg, main, FAILED_ROWS, downloaded_ids={"1", "3"})
 
-    assert result.exit_code == 0
+    assert result.exit_code == 3
     assert "Repaired 2/3" in result.printed
     assert "1 item(s) failed again" in result.printed
 
 
-def test_repair_exits_with_a_code_when_an_item_fails_again(cfg, main):
+def test_repair_exits_with_a_code_when_a_track_of_a_repaired_album_fails(cfg, main):
     main.failures = 1
-    result, _, _ = _run(cfg, main, FAILED_ROWS, downloaded_ids={"1", "3"})
+    result, _, _ = _run(cfg, main, FAILED_ROWS, downloaded_ids={"1", "2", "3"})
     assert result.exit_code == 3
 
 
@@ -179,7 +179,7 @@ def test_repair_proceeds_when_confirmation_is_accepted(cfg, main):
     with patch("streamrip.rip.cli.Confirm.ask", return_value=True):
         result, _, _ = _run(cfg, main, FAILED_ROWS, downloaded_ids=set(), args=())
 
-    assert result.exit_code == 0
+    assert result.exit_code == 3
     main.add_all_by_id.assert_awaited_once()
 
 
@@ -232,7 +232,7 @@ def test_repair_against_real_databases(tmp_path, cfg, main):
     ):
         result = CliRunner().invoke(repair, ["--yes"], obj={"config": cfg})
 
-    assert result.exit_code == 0
+    assert result.exit_code == 3  # "2" is still failed
     assert [row[2] for row in db.Failed(failed_path).all()] == ["2"]
     assert db.Downloads(downloads_path).all() == [
         ("deezer", "1"),
@@ -280,3 +280,34 @@ def test_repair_counts_an_album_whose_failure_was_cleared(tmp_path, cfg, main):
 
     printed = "\n".join(str(c.args[0]) for c in console.print.call_args_list)
     assert "Repaired 1/1" in printed
+
+
+@pytest.mark.parametrize(("failures", "exit_code"), [(0, 0), (1, 3)])
+def test_a_dry_run_retries_without_touching_the_databases(
+    tmp_path, cfg, main, failures, exit_code
+):
+    failed_path = str(tmp_path / "failed.db")
+    downloads_path = str(tmp_path / "downloads.db")
+    cfg.session.database.failed_downloads_path = failed_path
+    cfg.session.database.downloads_path = downloads_path
+    cfg.session.cli.dry_run = True
+    db.Failed(failed_path).add(("deezer", "track", "2"))
+    db.Downloads(downloads_path).add(("deezer", "2"))
+    before = [(tmp_path / name).read_bytes() for name in ("failed.db", "downloads.db")]
+    main.failures = failures
+
+    async def fake_resolve():
+        # Otherwise the retry would be skipped, and the dry run say nothing.
+        assert not main.database.downloaded("deezer", "2")
+        main.database.set_downloaded("deezer", "2")
+
+    main.resolve = fake_resolve
+    with (
+        patch("streamrip.rip.cli.Main", return_value=main),
+        patch("streamrip.rip.cli.console"),
+    ):
+        result = CliRunner().invoke(repair, ["--yes"], obj={"config": cfg})
+
+    assert result.exit_code == exit_code
+    after = [(tmp_path / name).read_bytes() for name in ("failed.db", "downloads.db")]
+    assert after == before

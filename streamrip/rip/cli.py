@@ -767,8 +767,11 @@ async def repair(ctx, yes, flat):
         # Without it, Main would neither clear nor record failures.
         cfg.session.database.failed_downloads_enabled = True
 
-        failed_db = db.Failed(cfg.session.database.failed_downloads_path)
-        downloads_db = db.Downloads(cfg.session.database.downloads_path)
+        # A dry run works on copies in memory, which can be changed freely.
+        dry_run = cfg.session.cli.dry_run
+        c = cfg.session.database
+        failed_db = db.Failed(c.failed_downloads_path, read_only=dry_run)
+        downloads_db = db.Downloads(c.downloads_path, read_only=dry_run)
         failed_items = failed_db.all()
 
         if not failed_items:
@@ -796,6 +799,9 @@ async def repair(ctx, yes, flat):
 
         try:
             async with Main(cfg) as main:
+                if dry_run:
+                    # Its own copies would still have the marks removed above.
+                    main.database = db.Database(downloads_db, failed_db)
                 await main.add_all_by_id(failed_items)
                 await main.resolve()
                 await main.rip()
@@ -816,7 +822,8 @@ async def repair(ctx, yes, flat):
             for row in marked:
                 downloads_db.add(row)
 
-        if cfg.session.cli.dry_run:
+        if dry_run:
+            _exit_on_failures(ctx, main)
             return
 
         console.print(f"[green]Repaired {len(repaired)}/{len(failed_items)} item(s).")
@@ -825,6 +832,8 @@ async def repair(ctx, yes, flat):
                 f"[yellow]{len(failed_items) - len(repaired)} item(s) failed again "
                 "and are still logged. Run [bold]rip repair[/bold] to try again."
             )
+            ctx.exit(EXIT_ITEMS_FAILED)
+        # An album is repaired once it resolves, even if some tracks then fail.
         _exit_on_failures(ctx, main)
 
 

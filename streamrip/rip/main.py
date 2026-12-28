@@ -87,22 +87,20 @@ class Main:
         self.database: db.Database
 
         c = self.config.session.database
+        dry_run = self.config.session.cli.dry_run
         downloads_db: db.DatabaseInterface
         if c.downloads_enabled:
-            downloads_db = db.Downloads(c.downloads_path)
+            downloads_db = db.Downloads(c.downloads_path, read_only=dry_run)
         else:
             downloads_db = db.Dummy()
 
         failed_downloads_db: db.DatabaseInterface
         if c.failed_downloads_enabled:
-            failed_downloads_db = db.Failed(c.failed_downloads_path)
+            failed_downloads_db = db.Failed(c.failed_downloads_path, read_only=dry_run)
         else:
             failed_downloads_db = db.Dummy()
 
-        if self.config.session.cli.dry_run:
-            downloads_db = db.ReadOnly(downloads_db)
-            failed_downloads_db = db.ReadOnly(failed_downloads_db)
-
+        if dry_run:
             # Resolving an item also fetches its cover. This only changes the
             # session, which is never written back to the config file.
             self.config.session.artwork.embed = False
@@ -259,6 +257,13 @@ class Main:
                     self.database.record_error(source, kind, item_id)
                 elif result is not None:
                     new_media.append(result)
+                    # A track has only succeeded once it is downloaded. Rows for
+                    # the other types come from older versions, and nothing else
+                    # would ever clear them.
+                    item = _identity(p)
+                    if item is not None and item[2] != "track":
+                        source, item_id, kind = item
+                        self.database.clear_failed(source, kind, item_id)
 
         self.media.extend(new_media)
         self.pending.clear()

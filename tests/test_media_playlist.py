@@ -734,6 +734,10 @@ async def test_lastfm_resolve_writes_unmatched_file():
     assert "Lost Song" in written_content
     assert "Artist B" in written_content
     assert "Found Song" not in written_content
+    # The run is not a full success: the exit code must tell.
+    pl.db.record_error.assert_called_once_with(
+        "Last.fm", "unmatched", "Artist B - Lost Song"
+    )
 
 
 async def test_lastfm_resolve_uses_fallback_client():
@@ -1327,20 +1331,21 @@ async def test_fetch_lastfm_api_raises_on_http_error():
         await pl._fetch_lastfm_api(mock_session, {"method": "user.getTopTracks"})
 
 
-async def test_fetch_lastfm_api_raises_on_api_error():
-    """API-level error field in JSON response raises an Exception (line 524)."""
+@pytest.mark.parametrize("status", [200, 403])
+async def test_fetch_lastfm_api_raises_on_api_error(status):
+    """The reason Last.fm gives is reported, whatever the HTTP status."""
     pl = _lastfm_playlist()
 
     mock_resp = AsyncMock()
     mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
     mock_resp.__aexit__ = AsyncMock(return_value=False)
-    mock_resp.status = 200
+    mock_resp.status = status
     mock_resp.json = AsyncMock(return_value={"error": 6, "message": "User not found"})
 
     mock_session = MagicMock()
     mock_session.get = MagicMock(return_value=mock_resp)
 
-    with pytest.raises(Exception, match=r"Last\.fm API error 6"):
+    with pytest.raises(Exception, match=r"Last\.fm API error 6: User not found"):
         await pl._fetch_lastfm_api(mock_session, {"method": "user.getTopTracks"})
 
 

@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Final, Optional
 
 from .exceptions import ConversionError
@@ -140,12 +141,26 @@ class Converter:
             os.remove(self.filename)
             logger.debug("Source removed: %s", self.filename)
 
-    async def convert(self, custom_fn: Optional[str] = None):
+    async def convert(
+        self,
+        custom_fn: Optional[str] = None,
+        finalize: Callable[[str], Awaitable[None]] | None = None,
+    ):
         """Convert the file.
 
-        :param custom_fn: Custom output filename (defaults to the original
-        name with a replaced container)
-        :type custom_fn: Optional[str]
+        The result only gets its final name, and the source is only removed,
+        once the cover is embedded and ``finalize`` has succeeded.
+
+        Args:
+            custom_fn: Custom output filename (defaults to the original name
+                with a replaced container).
+            finalize: Called with the path of the converted file, to complete it
+                (tags). That path is temporary but has the final extension.
+
+        Raises:
+            ConversionError: When ffmpeg fails. The source is then untouched, as
+                it is after any other error.
+            Exception: Propagated from ``finalize``.
         """
         if custom_fn:
             self.final_fn = custom_fn
@@ -180,10 +195,15 @@ class Converter:
         if process.returncode == 0 and await asyncio.to_thread(
             os.path.isfile, self.tempfile
         ):
+            try:
+                if cover_data is not None:
+                    await asyncio.to_thread(self._embed_cover_art, *cover_data)
+                if finalize is not None:
+                    await finalize(self.tempfile)
+            except BaseException:
+                await asyncio.to_thread(_remove_file_if_exists, self.tempfile)
+                raise
             await asyncio.to_thread(self._publish)
-
-            if cover_data is not None:
-                await asyncio.to_thread(self._embed_cover_art, *cover_data)
         else:
             # ffmpeg can leave a partial output behind when it fails.
             await asyncio.to_thread(_remove_file_if_exists, self.tempfile)
@@ -220,16 +240,16 @@ class Converter:
         pic.data = cover_data
         encoded = base64.b64encode(pic.write()).decode("ascii")
 
-        out_ext = os.path.splitext(self.final_fn)[1].lower()
+        out_ext = os.path.splitext(self.tempfile)[1].lower()
         try:
             if out_ext == ".ogg":
                 from mutagen.oggvorbis import OggVorbis
 
-                audio = OggVorbis(self.final_fn)
+                audio = OggVorbis(self.tempfile)
             elif out_ext == ".opus":
                 from mutagen.oggopus import OggOpus
 
-                audio = OggOpus(self.final_fn)  # type: ignore[assignment]
+                audio = OggOpus(self.tempfile)  # type: ignore[assignment]
             else:
                 return
             audio["metadata_block_picture"] = [encoded]
