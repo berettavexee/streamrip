@@ -1,4 +1,4 @@
-"""Tests for the traceback handler `rip` installs (streamrip/rip/cli.py)."""
+"""Tests for the traceback handler `rip` installs (streamrip/rip/logging_setup.py)."""
 
 import logging
 import sys
@@ -56,7 +56,7 @@ def test_traceback_does_not_print_local_variables(tmp_path, verbose):
 
 def test_update_notice_does_not_replace_the_fork_with_upstream():
     """PyPI's streamrip is upstream; installing it would drop the fork."""
-    from streamrip.rip.cli import _update_notice
+    from streamrip.rip.update_check import _update_notice
 
     notice = _update_notice("9.9.9")
 

@@ -88,7 +88,7 @@ def test_commands_stop_cleanly_when_the_config_is_unreadable(
     path.write_text("not = [valid")
     console = MagicMock()
     monkeypatch.setattr(cli, "console", console)
-    monkeypatch.setattr(cli, "install", MagicMock())
+    monkeypatch.setattr("streamrip.rip.logging_setup.install", MagicMock())
     args = [str(path) if arg == "PATH" else arg for arg in command]
 
     result = CliRunner().invoke(cli.rip, ["--config-path", str(path), *args])

@@ -9,7 +9,8 @@ from streamrip.client.client import Client
 from streamrip.client.qobuz import QobuzSpoofer
 from streamrip.client.tidal import TidalClient
 from streamrip.config import Config
-from streamrip.rip.cli import latest_streamrip_version, rip
+from streamrip.rip.cli import rip
+from streamrip.rip.update_check import latest_streamrip_version
 from streamrip.utils.ssl_utils import (
     create_ssl_context,
     get_aiohttp_connector_kwargs,
@@ -182,7 +183,9 @@ async def test_latest_streamrip_version_creates_session():
 
     # Patch the get_aiohttp_connector_kwargs function and related modules
     with (
-        patch("streamrip.rip.cli.get_aiohttp_connector_kwargs") as mock_get_kwargs,
+        patch(
+            "streamrip.rip.update_check.get_aiohttp_connector_kwargs"
+        ) as mock_get_kwargs,
         patch("aiohttp.ClientSession") as mock_client_session,
         patch("aiohttp.TCPConnector") as mock_connector,
     ):
@@ -206,7 +209,7 @@ async def test_latest_streamrip_version_creates_session():
         mock_session_instance.get = MagicMock(return_value=mock_context_manager)
 
         # Make sure the test doesn't actually wait
-        with patch("streamrip.rip.cli.__version__", "1.0.0"):
+        with patch("streamrip.rip.update_check.__version__", "1.0.0"):
             # Run with SSL verification parameter
             try:
                 await latest_streamrip_version(verify_ssl=False)
