@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
+from streamrip.media.destinations import DestinationAllocator
 from streamrip.media.playlist import PendingCsvPlaylist, Playlist
 from streamrip.rip.cli import csv as csv_command
 from streamrip.rip.main import Main
@@ -190,6 +191,7 @@ async def test_main_resolve_csv_logs_in_configured_sources():
     main.config.session.lastfm.fallback_source = "qobuz"
     main.database = MagicMock()
     main.media = []
+    main.destinations = DestinationAllocator()
     primary = _client("deezer")
     fallback = _client("qobuz")
     main.get_logged_in_client = AsyncMock(side_effect=[primary, fallback])

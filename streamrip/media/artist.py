@@ -2,6 +2,7 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass
+from typing import ClassVar
 
 from ..client import Client
 from ..config import Config, QobuzDiscographyFilterConfig
@@ -10,7 +11,7 @@ from ..db import Database
 from ..exceptions import NonStreamableError
 from ..metadata import ArtistMetadata
 from .album import Album, PendingAlbum
-from .media import DownloadStats, Media, Pending, log_errors
+from .media import DownloadStats, Media, Pending, log_errors, resolve_pending
 
 logger = logging.getLogger("streamrip")
 
@@ -55,7 +56,10 @@ class Artist(Media):
         """
         resolved_or_none: list[Album | None] = await asyncio.gather(
             *[
-                log_errors(album.resolve(), f"resolving album {album.id}")
+                log_errors(
+                    resolve_pending(album, self.destinations),
+                    f"resolving album {album.id}",
+                )
                 for album in self.albums
             ]
         )
@@ -75,7 +79,7 @@ class Artist(Media):
         self, filters: QobuzDiscographyFilterConfig, stats: DownloadStats | None = None
     ):
         async def _rip(item: PendingAlbum):
-            album = await item.resolve()
+            album = await resolve_pending(item, self.destinations)
             if album is None or not self._apply_filters([album], filters):
                 return
             await album.rip(stats)
@@ -180,6 +184,8 @@ class Artist(Media):
 
 @dataclass(slots=True)
 class PendingArtist(Pending):
+    kind: ClassVar[str | None] = "artist"
+
     id: str
     client: Client
     config: Config

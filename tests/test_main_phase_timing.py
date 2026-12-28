@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from streamrip.media.destinations import DestinationAllocator
 from streamrip.rip.main import Main
 
 
@@ -30,7 +31,7 @@ def _bare_main() -> Main:
     main.clients = {}
     main.pending = []
     main.media = []
-    main._items = {}
+    main.destinations = DestinationAllocator()
     return main
 
 

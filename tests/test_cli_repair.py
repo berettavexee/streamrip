@@ -7,6 +7,7 @@ import pytest
 from click.testing import CliRunner
 
 from streamrip import db
+from streamrip.media.repair import RepairTransaction
 from streamrip.rip.cli import repair
 
 
@@ -237,8 +238,34 @@ def test_repair_against_real_databases(tmp_path, cfg, main):
     assert db.Downloads(downloads_path).all() == [
         ("deezer", "1"),
         ("qobuz", "3"),
-        *before,
+        ("deezer", "2"),  # restored because this repair failed again
+        # The legacy global row for "3" is not restored after Qobuz succeeded:
+        # it would make every other service skip the same numeric id.
     ]
+
+
+def test_a_shared_legacy_mark_is_not_restored_after_any_success(tmp_path):
+    """One legacy row can cover equal ids from two services.
+
+    If only one repair succeeds, restoring the global row would make the other
+    service skip that successful id on its next run. Its exact source row is
+    sufficient; the still-failed service must remain retryable.
+    """
+    downloads = db.Downloads(str(tmp_path / "downloads.db"))
+    failed = db.Failed(str(tmp_path / "failed.db"))
+    failed.add(("deezer", "track", "7"))
+    failed.add(("qobuz", "track", "7"))
+    downloads.add((db.UNKNOWN_SOURCE, "7"))
+    database = db.Database(downloads, failed)
+    repairs = RepairTransaction(database)
+
+    repairs.begin(failed.all())
+    assert downloads.all() == []
+    database.set_downloaded("deezer", "7")
+
+    assert repairs.finish() == 1
+    assert downloads.all() == [("deezer", "7")]
+    assert failed.all() == [("qobuz", "track", "7")]
 
 
 def test_an_interrupted_repair_keeps_the_downloads_table(tmp_path, cfg, main):

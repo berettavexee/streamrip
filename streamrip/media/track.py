@@ -3,7 +3,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass
-from weakref import WeakValueDictionary
+from typing import ClassVar
 
 import aiohttp
 import requests
@@ -24,14 +24,11 @@ from ..metadata import (
 from ..progress import add_title, advance_overall, get_progress_callback, remove_title
 from ..utils.integrity import check_integrity
 from .artwork import download_embed_cover
+from .destinations import SUFFIX_BYTES
 from .media import DownloadStats, Media, Pending
 from .semaphore import global_download_semaphore
 
 logger = logging.getLogger("streamrip")
-
-# Room kept in a file name for what is added to it. The longest is
-# ".flac.part.encrypted.meta" (25 bytes), while a download is in progress.
-SUFFIX_BYTES = 32
 
 # Waits before the second and third download attempts. Most failures are
 # transient -- a dropped connection, a CDN that refuses for a moment -- and an
@@ -77,38 +74,6 @@ def _is_bad_file_error(error: Exception) -> bool:
     elif isinstance(error, aiohttp.ClientResponseError):
         status = error.status
     return status in (404, 410)
-
-
-_destination_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-
-# The (source, id) of the track that each output path of this run belongs to.
-# The paths have no extension, for the reason given in _destination_lock.
-_destination_owners: dict[str, tuple[str, str]] = {}
-
-
-def _destination_lock(path: str) -> asyncio.Lock:
-    """Return the lock that covers everything done to one output file.
-
-    Two items of a run can lead to the same file. Downloadable serialises the
-    transfers, but not the tagging and conversion that follow: without this, the
-    second download replaces the file while the first is being tagged.
-
-    The extension is left out, since a conversion or a fallback to a lower
-    quality changes it: ``song.flac`` and ``song.mp3`` can both end up as
-    ``song.mp3``.
-
-    Args:
-        path: The path of the downloaded file, before any conversion.
-
-    Returns:
-        A lock shared by every track with this path, whatever its extension,
-        and freed with its last user.
-    """
-    stem = os.path.splitext(path)[0]
-    lock = _destination_locks.get(stem)
-    if lock is None:
-        lock = _destination_locks[stem] = asyncio.Lock()
-    return lock
 
 
 @dataclass(slots=True)
@@ -176,7 +141,7 @@ class Track(Media):
                 return
             try:
                 await self.preprocess()
-                lock = _destination_lock(self.download_path)
+                lock = self.destinations.lock(self.download_path)
                 had_to_wait = lock.locked()
                 async with lock:
                     if had_to_wait and self.db.downloaded(
@@ -225,11 +190,15 @@ class Track(Media):
         Also registers the track title in the progress-bar header when the
         track is downloaded as a standalone single.
         """
+        self._name_suffix = ""
         self._set_download_path()
-        if not self._claim_destination():
-            self._name_suffix = f" [{clean_filename(str(self.meta.info.id))}]"
+        owner = (self.downloadable.source, str(self.meta.info.id))
+        attempt = 0
+        while not self.destinations.claim(self.download_path, owner):
+            attempt += 1
+            self._name_suffix = self.destinations.collision_suffix(owner, attempt)
             self._set_download_path()
-            self._claim_destination()
+        if attempt:
             logger.warning(
                 "Another track has the same file name as '%s': saving it as %s",
                 self.meta.title,
@@ -238,16 +207,6 @@ class Track(Media):
         os.makedirs(self.folder, exist_ok=True)
         if self.is_single:
             add_title(self.meta.title)
-
-    def _claim_destination(self) -> bool:
-        """Reserve :attr:`download_path` for this track.
-
-        Returns:
-            False when it belongs to another track of this run.
-        """
-        me = (self.downloadable.source, str(self.meta.info.id))
-        stem = os.path.splitext(self.download_path)[0]
-        return _destination_owners.setdefault(stem, me) == me
 
     async def _expected_size(self) -> int:
         """Return the download's size for the progress bar, 0 when unknown.
@@ -603,7 +562,10 @@ class Track(Media):
         )
         if c.truncate_to > 0 and len(track_path) > c.truncate_to:
             track_path = track_path[: c.truncate_to]
-        room = MAX_NAME_BYTES - SUFFIX_BYTES - len(self._name_suffix.encode())
+        self._name_suffix = truncate_str(
+            self._name_suffix, MAX_NAME_BYTES - SUFFIX_BYTES
+        )
+        room = max(0, MAX_NAME_BYTES - SUFFIX_BYTES - len(self._name_suffix.encode()))
         track_path = truncate_str(track_path, room) + self._name_suffix
 
         self.download_path = os.path.join(
@@ -629,6 +591,8 @@ class PendingTrack(Pending):
         db: Session database for skip / failure tracking.
         cover_path: Path to the shared embedded cover image, or ``None``.
     """
+
+    kind: ClassVar[str | None] = "track"
 
     id: str
     album: AlbumMetadata
@@ -705,6 +669,8 @@ class PendingSingle(Pending):
 
     This resolves the Album metadata and downloads the cover to pass to the Track class.
     """
+
+    kind: ClassVar[str | None] = "track"
 
     id: str
     client: Client

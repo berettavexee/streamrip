@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from dataclasses import dataclass
+from typing import ClassVar
 
 from streamrip.exceptions import NonStreamableError
 
@@ -9,7 +10,7 @@ from ..config import Config
 from ..db import Database
 from ..metadata import LabelMetadata
 from .album import PendingAlbum
-from .media import DownloadStats, Media, Pending, log_errors
+from .media import DownloadStats, Media, Pending, log_errors, resolve_pending
 
 logger = logging.getLogger("streamrip")
 
@@ -33,7 +34,7 @@ class Label(Media):
         album_resolve_chunk_size = 10
 
         async def _resolve_download(item: PendingAlbum):
-            album = await item.resolve()
+            album = await resolve_pending(item, self.destinations)
             if album is None:
                 return
             await album.rip(stats)
@@ -60,6 +61,8 @@ class Label(Media):
 
 @dataclass(slots=True)
 class PendingLabel(Pending):
+    kind: ClassVar[str | None] = "label"
+
     id: str
     client: Client
     config: Config

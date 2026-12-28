@@ -25,6 +25,7 @@ from ..config import (
     set_user_defaults,
 )
 from ..console import console
+from ..media.repair import RepairTransaction
 from ..qobuz_backfill import BackfillError, build_backfill_plan, execute_plan
 from ..utils.csv_input import CsvParseError
 from ..utils.ssl_utils import get_aiohttp_connector_kwargs
@@ -783,53 +784,30 @@ async def repair(ctx, yes, flat):
             console.print("[green]Repair aborted")
             return
 
-        # A track can be in both tables: older versions marked one downloaded
-        # even after it failed, and did not clear the failure of one that
-        # succeeded later. Unmark it, or resolve() would skip the retry. Rows
-        # from before sources were stored count for every service.
-        marked = [
-            (row_source, item_id)
-            for source, media_type, item_id in failed_items
-            if media_type == "track"
-            for row_source in (source, db.UNKNOWN_SOURCE)
-            if downloads_db.contains(source=row_source, id=item_id)
-        ]
-        for source, item_id in marked:
-            downloads_db.remove(source=source, id=item_id)
-
+        database = db.Database(downloads_db, failed_db)
+        repairs = RepairTransaction(database)
         try:
+            repairs.begin(failed_items)
             async with Main(cfg) as main:
-                if dry_run:
-                    # Its own copies would still have the marks removed above.
-                    main.database = db.Database(downloads_db, failed_db)
+                # A dry run works on copies in memory: Main's own would still
+                # have the marks that begin() removed.
+                main.database = database
                 await main.add_all_by_id(failed_items)
                 await main.resolve()
                 await main.rip()
         finally:
-            # The run clears the failure of what succeeds: a track once it is
-            # downloaded and tagged, anything else once it is processed (its
-            # tracks record their own failures).
-            repaired = [
-                (source, media_type, item_id)
-                for source, media_type, item_id in failed_items
-                if not failed_db.contains(
-                    source=source, media_type=media_type, id=item_id
-                )
-            ]
-            # The file of a track that failed again may well be there from an
-            # earlier success, and a row without a source may stand for another
-            # service: put everything back. Rows already there are kept as is.
-            for row in marked:
-                downloads_db.add(row)
+            repaired = repairs.finish()
 
         if dry_run:
+            # Nothing is downloaded, so no failure can be cleared: only the
+            # items that cannot be resolved tell something.
             _exit_on_failures(ctx, main)
             return
 
-        console.print(f"[green]Repaired {len(repaired)}/{len(failed_items)} item(s).")
-        if len(repaired) < len(failed_items):
+        console.print(f"[green]Repaired {repaired}/{len(failed_items)} item(s).")
+        if repaired < len(failed_items):
             console.print(
-                f"[yellow]{len(failed_items) - len(repaired)} item(s) failed again "
+                f"[yellow]{len(failed_items) - repaired} item(s) failed again "
                 "and are still logged. Run [bold]rip repair[/bold] to try again."
             )
             ctx.exit(EXIT_ITEMS_FAILED)

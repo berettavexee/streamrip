@@ -7,7 +7,7 @@ from ..config import Config
 from ..db import Database
 from .album import PendingAlbum
 from .artist import PendingArtist
-from .media import DownloadStats, Media, Pending
+from .media import DownloadStats, Media, Pending, resolve_pending
 from .track import PendingSingle
 
 logger = logging.getLogger("streamrip")
@@ -101,7 +101,7 @@ class UserFavorites(Media):
 
         async def _rip(item: Pending):
             try:
-                media = await item.resolve()
+                media = await resolve_pending(item, self.destinations)
                 if media is not None:
                     await media.rip(stats)
             except Exception as e:

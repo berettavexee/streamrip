@@ -13,17 +13,13 @@ from ..console import console
 from ..media import (
     Media,
     Pending,
-    PendingAlbum,
-    PendingArtist,
     PendingCsvPlaylist,
-    PendingLabel,
     PendingLastfmPlaylist,
-    PendingPlaylist,
-    PendingSingle,
     Track,
     remove_artwork_tempdirs,
 )
-from ..media.media import DownloadStats
+from ..media.destinations import DestinationAllocator
+from ..media.media import DownloadStats, resolve_pending
 from ..metadata import SearchResults
 from ..progress import clear_progress
 from .parse_url import URL, _pending_from_type, parse_url
@@ -33,31 +29,6 @@ logger = logging.getLogger("streamrip")
 
 if platform.system() == "Windows":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())  # type: ignore[attr-defined]
-
-
-_KINDS: dict[type, str] = {
-    PendingSingle: "track",
-    PendingAlbum: "album",
-    PendingPlaylist: "playlist",
-    PendingArtist: "artist",
-    PendingLabel: "label",
-}
-
-
-def _identity(pending: Pending) -> tuple[str, str, str] | None:
-    """Name the content a pending item stands for.
-
-    Args:
-        pending: The item.
-
-    Returns:
-        A ``(source, id, kind)`` tuple, or ``None`` for an item that no id
-        identifies (a Last.fm playlist, favorites).
-    """
-    kind = _KINDS.get(type(pending))
-    if kind is None:
-        return None
-    return pending.client.source, str(pending.id), kind  # type: ignore[attr-defined]
 
 
 class Main:
@@ -74,10 +45,9 @@ class Main:
     def __init__(self, config: Config):
         # Data pipeline:
         # input URL -> (URL) -> (Pending) -> (Media) -> (Downloadable) -> audio file
+        self.destinations = DestinationAllocator()
         self.pending: list[Pending] = []
         self.media: list[Media] = []
-        # What each resolved media stands for, by id(): its row, if it failed.
-        self._items: dict[int, tuple[str, str, str]] = {}
         self.config = config
         self.clients: dict[str, Client] = {
             "qobuz": QobuzClient(config),
@@ -235,11 +205,15 @@ class Main:
         """
         unique: dict[tuple, Pending] = {}
         for pending in self.pending:
-            key = _identity(pending)
-            if key is None:
+            item = pending.outcome
+            if item is None:
                 unique[None, id(pending)] = pending
-            elif unique.setdefault(key, pending) is not pending:
-                logger.info("Skipping duplicate %s %s from %s", *reversed(key))
+                continue
+            key = (item.source, item.kind, item.id)
+            if unique.setdefault(key, pending) is not pending:
+                logger.info(
+                    "Skipping duplicate %s %s from %s", item.kind, item.id, item.source
+                )
         self.pending = list(unique.values())
 
     async def resolve(self):
@@ -249,20 +223,19 @@ class Main:
         n_pending = len(self.pending)
         with console.status("Resolving URLs...", spinner="dots"):
             results = await asyncio.gather(
-                *[p.resolve() for p in self.pending], return_exceptions=True
+                *[resolve_pending(p, self.destinations) for p in self.pending],
+                return_exceptions=True,
             )
             new_media: list[Media] = []
             for p, result in zip(self.pending, results):
                 if isinstance(result, Exception):
                     logger.error("Failed to resolve %s: %s", p, result)
-                    source, item_id, kind = _identity(p) or ("", str(p), "item")
-                    self.database.record_error(source, kind, item_id)
+                    if p.outcome is not None:
+                        p.outcome.fail()
+                    else:
+                        self.database.record_error("", "item", str(p))
                 elif result is not None:
                     new_media.append(result)
-                    identity = _identity(p)
-                    if identity is not None:
-                        source, item_id, kind = identity
-                        self._items[id(result)] = (source, kind, item_id)
 
         self.media.extend(new_media)
         self.pending.clear()
@@ -288,16 +261,11 @@ class Main:
         )
 
         for item, result in zip(self.media, results):
-            row = self._items.get(id(item))
             if isinstance(result, Exception):
                 logger.error(f"Error processing media item: {result}")
-                if not isinstance(item, Track):  # a track records its own
-                    self.database.record_error(
-                        *(row or ("", type(item).__name__, str(id(item))))
-                    )
-            elif row is not None and row[1] in ("playlist", "artist", "label"):
-                # Rows from older versions, which nothing else would clear.
-                self.database.clear_failed(*row)
+                # Everything else has recorded itself, see Media.rip.
+                if item.outcome is None and not isinstance(item, Track):
+                    self.database.record_error("", type(item).__name__, str(id(item)))
 
         # Stop the Live display before printing so the summary is never rendered
         # inside the live context and cannot be overwritten by cleanup().
@@ -474,7 +442,7 @@ class Main:
         await self._resolve_playlist(pending_playlist)
 
     async def _resolve_playlist(self, pending: Pending):
-        playlist = await pending.resolve()
+        playlist = await resolve_pending(pending, self.destinations)
         if playlist is not None:
             self.media.append(playlist)
 
@@ -493,3 +461,4 @@ class Main:
         # may be able to share downloaded artwork in the same `rip` session
         # We don't know that a cover will not be used again until end of execution
         remove_artwork_tempdirs()
+        self.destinations.close()

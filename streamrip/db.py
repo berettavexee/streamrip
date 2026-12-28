@@ -436,7 +436,7 @@ class Database:
     def record_error(self, source: str, media_type: str, id: str):
         """Count a failure for this run only.
 
-        For what ``rip repair`` cannot retry (a playlist, an unusable URL) but
+        For what ``rip repair`` cannot retry (a playlist that is gone, an unusable URL) but
         the summary and the exit code must still report. The same item is
         counted once, however many times it is recorded.
 

@@ -6,7 +6,8 @@ import pytest
 
 from streamrip.exceptions import NonStreamableError
 from streamrip.media.album import Album, PendingAlbum
-from streamrip.media.media import DownloadStats
+from streamrip.media.destinations import DestinationAllocator
+from streamrip.media.media import DownloadStats, resolve_pending
 from streamrip.qobuz_backfill import BackfillError
 
 # ---------------------------------------------------------------------------
@@ -416,7 +417,7 @@ async def test_an_album_only_clears_its_failure_once_processed(error):
     album = _album()
     album.db = pa.db
     with patch.object(PendingAlbum, "_resolve", new=AsyncMock(return_value=album)):
-        assert await pa.resolve() is album
+        assert await resolve_pending(pa, DestinationAllocator()) is album
     pa.db.clear_failed.assert_not_called()
 
     with patch.object(album, "download", new=AsyncMock(side_effect=error)):

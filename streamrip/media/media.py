@@ -3,7 +3,10 @@ import os
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
-from typing import TypeVar
+from typing import ClassVar, TypeVar
+
+from ..db import Database
+from .destinations import DestinationAllocator
 
 logger = logging.getLogger("streamrip")
 
@@ -61,6 +64,35 @@ class DownloadStats:
         self.tracks_failed += 1
 
 
+@dataclass(frozen=True, slots=True)
+class ItemOutcome:
+    """Reports what became of one item to the databases.
+
+    It keeps no state of its own: the databases do, and reporting the same
+    outcome twice changes nothing.
+
+    Attributes:
+        db: Session database the outcome is written to.
+        source: Service that provides the item.
+        kind: Media type, such as ``track`` or ``album``.
+        id: Identifier of the item on that service.
+    """
+
+    db: Database
+    source: str
+    kind: str
+    id: str
+
+    def succeed(self) -> None:
+        """Clear the item's recorded failure, if any."""
+        self.db.clear_failed(self.source, self.kind, self.id)
+
+    def fail(self) -> None:
+        """Record the item as failed, so that ``rip repair`` can retry it."""
+        self.db.set_failed(self.source, self.kind, self.id)
+
+
+@dataclass(kw_only=True)
 class Media(ABC):
     """Abstract base for all downloadable media objects.
 
@@ -73,18 +105,45 @@ class Media(ABC):
 
     The template method :meth:`rip` calls them in order.  ``Track`` overrides
     ``rip`` to add dry-run support and per-track progress tracking.
+
+    Both attributes are set by :func:`resolve_pending`.
+
+    Attributes:
+        destinations: Output names and locks shared by the whole session.
+        outcome: Where :meth:`rip` reports, ``None`` for a collection that no
+            id identifies (a Last.fm playlist, favorites). ``Track`` does not
+            use it: it records itself, with its own rules.
     """
+
+    destinations: DestinationAllocator = field(
+        default_factory=DestinationAllocator, compare=False
+    )
+    outcome: ItemOutcome | None = field(default=None, compare=False)
 
     async def rip(self, stats: DownloadStats | None = None) -> None:
         """Execute the full preprocess → download → postprocess lifecycle.
 
+        The outcome is about the item itself: a track that fails in an album or
+        a playlist does not raise here, and is recorded on its own.
+
         Args:
             stats: Optional accumulator; when provided, each phase records
                 success or failure via :class:`DownloadStats`.
+
+        Raises:
+            Exception: Whatever kept the item from being processed, after
+                recording it.
         """
-        await self.preprocess()
-        await self.download(stats)
-        await self.postprocess()
+        try:
+            await self.preprocess()
+            await self.download(stats)
+            await self.postprocess()
+        except Exception:
+            if self.outcome is not None:
+                self.outcome.fail()
+            raise
+        if self.outcome is not None:
+            self.outcome.succeed()
 
     @abstractmethod
     async def preprocess(self):
@@ -125,7 +184,27 @@ class Pending(ABC):
     :class:`Media` object.  Resolution is intentionally deferred to allow
     batching of API calls: the next batch can be resolved while the current
     batch is downloading.
+
+    Call :func:`resolve_pending` rather than :meth:`resolve`, which knows
+    nothing of the session.
+
+    Attributes:
+        kind: Media type stored with a failure, ``None`` when no id identifies
+            the item and ``rip repair`` therefore cannot retry it.
     """
+
+    kind: ClassVar[str | None] = None
+
+    @property
+    def outcome(self) -> ItemOutcome | None:
+        """Where to report what becomes of this item.
+
+        Returns:
+            Its outcome, or ``None`` when no id identifies it.
+        """
+        if self.kind is None:
+            return None
+        return ItemOutcome(self.db, self.client.source, self.kind, str(self.id))
 
     @abstractmethod
     async def resolve(self) -> Media | None:
@@ -137,3 +216,26 @@ class Pending(ABC):
             cannot be fetched.
         """
         raise NotImplementedError
+
+
+async def resolve_pending(
+    pending: Pending, destinations: DestinationAllocator
+) -> Media | None:
+    """Resolve an item and attach what it shares with the rest of the session.
+
+    Every item goes through here, whether it comes from the command line or
+    from a collection. This is the only place that hands over the destinations:
+    without them, two tracks with the same name would overwrite each other.
+
+    Args:
+        pending: The item to resolve.
+        destinations: The session's output names and locks.
+
+    Returns:
+        What :meth:`Pending.resolve` returned, ready for :meth:`Media.rip`.
+    """
+    media = await pending.resolve()
+    if media is not None:
+        media.destinations = destinations
+        media.outcome = pending.outcome
+    return media

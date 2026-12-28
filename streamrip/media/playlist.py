@@ -29,7 +29,7 @@ from ..utils.csv_input import parse_csv
 from ..utils.matching import score_similarity, strip_collab
 from ..utils.ssl_utils import get_aiohttp_connector_kwargs
 from .artwork import download_embed_cover
-from .media import DownloadStats, Media, Pending
+from .media import DownloadStats, Media, Pending, resolve_pending
 from .track import Track
 
 logger = logging.getLogger("streamrip")
@@ -37,6 +37,8 @@ logger = logging.getLogger("streamrip")
 
 @dataclass(slots=True)
 class PendingPlaylistTrack(Pending):
+    kind: ClassVar[str | None] = "track"
+
     id: str
     client: Client
     config: Config
@@ -207,7 +209,7 @@ class Playlist(Media):
 
         async def safe_resolve(item: PendingPlaylistTrack) -> Track | None:
             try:
-                track = await item.resolve()
+                track = await resolve_pending(item, self.destinations)
                 if track is None:
                     progress.advance_overall()  # already in DB or skipped
                 return track
@@ -265,6 +267,8 @@ class Playlist(Media):
 
 @dataclass(slots=True)
 class PendingPlaylist(Pending):
+    kind: ClassVar[str | None] = "playlist"
+
     id: str
     client: Client
     config: Config

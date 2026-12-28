@@ -4,6 +4,7 @@ import logging
 import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import ClassVar
 
 from .. import converter, progress
 from ..client import Client
@@ -15,7 +16,7 @@ from ..metadata import AlbumMetadata
 from ..metadata.util import get_album_track_ids
 from ..qobuz_backfill import download_album_extras
 from .artwork import download_artwork
-from .media import DownloadStats, Media, Pending
+from .media import DownloadStats, Media, Pending, resolve_pending
 from .track import PendingTrack
 
 logger = logging.getLogger("streamrip")
@@ -36,8 +37,6 @@ class Album(Media):
         download_extras: Fetches files that accompany the audio (Qobuz
             booklets). Run by :meth:`download` rather than while resolving, so
             that an album rejected by the discography filters gets none.
-        item: ``(source, "album", id)``, the album's row among the failed
-            downloads.
     """
 
     meta: AlbumMetadata
@@ -47,30 +46,6 @@ class Album(Media):
     folder: str
     db: Database
     download_extras: Callable[[], Awaitable[None]] | None = None
-    item: tuple[str, str, str] | None = None
-
-    async def rip(self, stats: DownloadStats | None = None) -> None:
-        """Download the album, and record whether it is still to be repaired.
-
-        This is about the album itself: a track that fails does not raise here
-        and is recorded on its own.
-
-        Args:
-            stats: Optional accumulator, see :meth:`Media.rip`.
-
-        Raises:
-            Exception: Whatever kept the album from being processed, after
-                recording it so that ``rip repair`` can retry it.
-        """
-        try:
-            # Not super(): slots=True recreates the class, which breaks it.
-            await Media.rip(self, stats)
-        except Exception:
-            if self.item is not None:
-                self.db.set_failed(*self.item)
-            raise
-        if self.item is not None:
-            self.db.clear_failed(*self.item)
 
     async def preprocess(self):
         """Register the album title in the progress-bar header."""
@@ -96,7 +71,7 @@ class Album(Media):
         async def _resolve_and_download(pending: Pending):
             track = None
             try:
-                track = await pending.resolve()
+                track = await resolve_pending(pending, self.destinations)
                 if track is None:
                     progress.advance_overall()  # already in DB or skipped
                     return
@@ -128,6 +103,8 @@ class PendingAlbum(Pending):
         db: Session database for skip / failure tracking.
     """
 
+    kind: ClassVar[str | None] = "album"
+
     id: str
     client: Client
     config: Config
@@ -139,7 +116,7 @@ class PendingAlbum(Pending):
         An album that cannot be resolved is recorded as failed, so that
         ``rip repair`` can retry it: none of its tracks is known at that point,
         so nothing else would. An earlier failure is only cleared once the
-        album is processed, see :meth:`Album.rip`.
+        album is processed, see :meth:`Media.rip`.
 
         Returns:
             A fully initialised :class:`Album`, or ``None`` when the album is
@@ -148,16 +125,13 @@ class PendingAlbum(Pending):
         Raises:
             Exception: Any other failure (network, disk), after recording it.
         """
-        item = (self.client.source, "album", self.id)
         try:
             album = await self._resolve()
         except Exception:
-            self.db.set_failed(*item)
+            self.outcome.fail()
             raise
         if album is None:
-            self.db.set_failed(*item)
-        else:
-            album.item = item
+            self.outcome.fail()
         return album
 
     async def _resolve(self) -> Album | None:

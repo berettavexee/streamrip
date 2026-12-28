@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -12,11 +13,30 @@ from streamrip import db
 from streamrip.client import Client
 from streamrip.config import Config, set_user_defaults
 from streamrip.exceptions import NonStreamableError
-from streamrip.media import PendingAlbum, PendingPlaylist, PendingSingle, Track
-from streamrip.media import track as track_module
+from streamrip.media import (
+    Album,
+    Artist,
+    Label,
+    Media,
+    PendingAlbum,
+    PendingPlaylist,
+    PendingSingle,
+    Playlist,
+    Track,
+    UserFavorites,
+)
+from streamrip.media.destinations import DestinationAllocator
 from streamrip.metadata import AlbumMetadata, Covers, TrackMetadata
 from streamrip.rip import cli
 from streamrip.rip.main import Main
+
+
+@pytest.fixture
+def _quiet():
+    """See the identical fixture in test_cli_repair.py."""
+    logging.disable(logging.CRITICAL)
+    yield
+    logging.disable(logging.NOTSET)
 
 
 @pytest.fixture
@@ -38,6 +58,23 @@ def _client(**methods) -> MagicMock:
     for name, value in methods.items():
         setattr(client, name, value)
     return client
+
+
+def _named_track(config, folder, item_id, title, extension="flac", destinations=None):
+    """Build a track whose formatted filename is exactly *title*."""
+    meta = MagicMock(artist="A", title=title)
+    meta.info.id = item_id
+    meta.format_track_path.return_value = title
+    downloadable = MagicMock(source="deezer", extension=extension)
+    return Track(
+        meta,
+        downloadable,
+        config,
+        str(folder),
+        None,
+        MagicMock(),
+        destinations=destinations or DestinationAllocator(),
+    )
 
 
 # ── Duplicates ───────────────────────────────────────────────────────────────
@@ -77,6 +114,7 @@ async def test_tracks_sharing_a_file_are_handled_one_at_a_time(
     """The second download used to replace the file while the first was tagged."""
     config.session.database.downloads_enabled = use_db
     database = Main(config).database
+    allocator = DestinationAllocator()
     events = []
 
     async def preprocess(self):
@@ -99,24 +137,41 @@ async def test_tracks_sharing_a_file_are_handled_one_at_a_time(
     def track():
         meta = MagicMock()
         meta.info.id = "1"
-        return Track(meta, MagicMock(source="deezer"), config, "", None, database)
+        return Track(
+            meta,
+            MagicMock(source="deezer"),
+            config,
+            "",
+            None,
+            database,
+            destinations=allocator,
+        )
 
     await asyncio.gather(track().rip(), track().rip())
 
     once = ["download", "tag", "done"]
     assert events == (once if use_db else once * 2)
-    assert not track_module._destination_locks  # nothing is kept afterwards
+    assert not allocator._locks  # nothing is kept afterwards
 
 
 async def test_different_tracks_with_the_same_name_are_both_kept(config, tmp_path):
     """The second used to replace the first, and both counted as downloaded."""
+    allocator = DestinationAllocator()
 
     def track(item_id, extension):
         meta = MagicMock(artist="A", title="Song")
         meta.info.id = item_id
         meta.format_track_path.return_value = "é" * 200
         downloadable = MagicMock(source="deezer", extension=extension)
-        return Track(meta, downloadable, config, str(tmp_path), None, MagicMock())
+        return Track(
+            meta,
+            downloadable,
+            config,
+            str(tmp_path),
+            None,
+            MagicMock(),
+            destinations=allocator,
+        )
 
     first, same, other = track("1", "flac"), track("1", "flac"), track("2", "mp3")
     for t in (first, same, other):
@@ -131,11 +186,119 @@ async def test_different_tracks_with_the_same_name_are_both_kept(config, tmp_pat
     assert other.download_path.endswith("é [2].mp3")
 
 
+async def test_a_collision_suffix_cannot_reuse_another_tracks_name(config, tmp_path):
+    """A natural ``Song [2]`` title must not be overwritten by a suffix."""
+    allocator = DestinationAllocator()
+    first = _named_track(config, tmp_path, "1", "Song", destinations=allocator)
+    natural = _named_track(config, tmp_path, "9", "Song [2]", destinations=allocator)
+    collision = _named_track(config, tmp_path, "2", "Song", destinations=allocator)
+
+    for track in (first, natural, collision):
+        await track.preprocess()
+
+    assert collision.download_path != natural.download_path
+    assert first.download_path.endswith("Song.flac")
+
+
+async def test_a_long_collision_id_still_fits_the_filename_limit(config, tmp_path):
+    """The id suffix must be shortened instead of making a negative room."""
+    allocator = DestinationAllocator()
+    first = _named_track(config, tmp_path, "1", "Song", destinations=allocator)
+    collision = _named_track(
+        config, tmp_path, "x" * 300, "Song", destinations=allocator
+    )
+
+    await first.preprocess()
+    await collision.preprocess()
+
+    assert len(os.path.basename(collision.download_path).encode()) <= 255
+    assert collision._name_suffix.endswith("]")
+
+
+async def test_destination_lock_canonicalizes_path_aliases(tmp_path):
+    """Two spellings of one destination must not get independent locks."""
+    alias = tmp_path / "album" / ".." / "shared.flac"
+    canonical = tmp_path / "shared.mp3"
+
+    allocator = DestinationAllocator()
+    assert allocator.lock(str(alias)) is allocator.lock(str(canonical))
+
+
+def test_destination_allocators_are_session_local(tmp_path):
+    """Two sessions can reuse a name without sharing ownership state."""
+    path = str(tmp_path / "Song.flac")
+    alias = str(tmp_path / "album" / ".." / "Song.mp3")
+    first = DestinationAllocator()
+    second = DestinationAllocator()
+
+    assert first.claim(path, ("deezer", "1"))
+    assert first.claim(alias, ("deezer", "1"))
+    assert not first.claim(alias, ("qobuz", "2"))
+    assert second.claim(alias, ("qobuz", "2"))
+
+    first.close()
+    assert first.claim(alias, ("qobuz", "2"))
+
+
 async def test_tracks_that_a_conversion_brings_together_share_a_lock():
     """song.flac and song.mp3 both become song.mp3."""
-    lock = track_module._destination_lock("/dl/1.5 Song.flac")
-    assert track_module._destination_lock("/dl/1.5 Song.mp3") is lock
-    assert track_module._destination_lock("/dl/1.5 Song 2.flac") is not lock
+    allocator = DestinationAllocator()
+    lock = allocator.lock("/dl/1.5 Song.flac")
+    assert allocator.lock("/dl/1.5 Song.mp3") is lock
+    assert allocator.lock("/dl/1.5 Song 2.flac") is not lock
+
+
+def _collections(config, items) -> list[Media]:
+    """One collection of each type, holding *items*."""
+    client = _client()
+    return [
+        Album(MagicMock(), items, config, "", MagicMock()),
+        Playlist("P", config, client, items),
+        Artist("A", items, client, config),
+        Label("L", items, client, config),
+        UserFavorites(items, "tracks"),
+    ]
+
+
+@pytest.mark.parametrize("index", range(5))
+@pytest.mark.parametrize("repeats", [False, True])
+async def test_collections_share_their_destinations(config, index, repeats):
+    """Without them, two tracks with the same name overwrite each other."""
+    config.session.qobuz_filters.repeats = repeats  # artists resolve differently
+    media = [MagicMock(rip=AsyncMock()) for _ in range(2)]
+    for m in media:
+        m.meta.album = f"Album {id(m)}"
+    items = [MagicMock(resolve=AsyncMock(return_value=m)) for m in media]
+    collection = _collections(config, items)[index]
+
+    await collection.download()
+
+    for m in media:
+        m.rip.assert_awaited_once()
+        assert m.destinations is collection.destinations
+
+
+async def test_main_shares_its_destinations(config):
+    main = Main(config)
+    media = [MagicMock(), MagicMock()]
+    main.pending = [MagicMock(resolve=AsyncMock(return_value=m)) for m in media]
+
+    await main.resolve()
+
+    assert [m.destinations for m in main.media] == [main.destinations] * 2
+
+
+def test_items_are_only_resolved_through_resolve_pending():
+    """A new collection calling resolve() itself would lose the destinations."""
+    package = Path(cli.__file__).parents[1]
+    files = [*(package / "media").glob("*.py"), package / "rip" / "main.py"]
+    calls = [
+        f"{file.name}: {line.strip()}"
+        for file in files
+        for line in file.read_text(encoding="utf-8").splitlines()
+        if ".resolve()" in line
+    ]
+    assert calls == ["media.py: media = await pending.resolve()"]
 
 
 # ── Failures of older versions ───────────────────────────────────────────────
@@ -147,17 +310,61 @@ async def test_a_playlist_only_clears_its_failure_once_processed(config, error):
     client = _client()
     main.database.set_failed("deezer", "playlist", "1")
     main.pending = [PendingPlaylist("1", client, config, main.database)]
-    media = MagicMock(rip=AsyncMock(side_effect=error))
+    media = Playlist("P", config, client, [])
     with patch.object(PendingPlaylist, "resolve", AsyncMock(return_value=media)):
         await main.resolve()
     row = ("deezer", "playlist", "1")
     assert main.database.get_failed_downloads() == [row]
 
     main.database.session_failures.clear()
-    await main.rip()
+    with patch.object(Playlist, "download", AsyncMock(side_effect=error)):
+        await main.rip()
 
     assert main.database.get_failed_downloads() == ([] if error is None else [row])
     assert main.failures == (0 if error is None else 1)
+
+
+async def test_a_playlist_that_cannot_be_fetched_is_kept_for_repair(config):
+    main = Main(config)
+    client = _client(get_metadata=AsyncMock(side_effect=OSError("network")))
+    main.pending = [PendingPlaylist("1", client, config, main.database)]
+
+    await main.resolve()
+
+    assert main.database.get_failed_downloads() == [("deezer", "playlist", "1")]
+    assert main.failures == 1
+
+
+@pytest.mark.usefixtures("_quiet")
+@pytest.mark.parametrize(("available", "exit_code"), [(True, 0), (False, 3)])
+def test_dry_run_repair_tells_whether_the_items_resolve(config, available, exit_code):
+    """Nothing is downloaded, so the failures stay recorded either way."""
+    config.session.cli.dry_run = True
+    downloads = db.Downloads(config.session.database.downloads_path)
+    failed = db.Failed(config.session.database.failed_downloads_path)
+    downloads.add(("deezer", "2"))
+    failed.add(("deezer", "track", "2"))
+
+    async def add_all_by_id(self, _info):
+        client = _client(get_metadata=AsyncMock(side_effect=NonStreamableError("geo")))
+        self.pending.append(PendingSingle("2", client, self.config, self.database))
+
+    async def resolve(self):
+        return _named_track(self.config, "", self.id, "Song")
+
+    with (
+        patch.object(Main, "add_all_by_id", add_all_by_id),
+        patch.object(
+            PendingSingle, "resolve", resolve if available else PendingSingle.resolve
+        ),
+        patch.object(cli, "console", MagicMock()),
+        patch("streamrip.rip.main.console", MagicMock()),
+    ):
+        result = CliRunner().invoke(cli.repair, ["--yes"], obj={"config": config})
+
+    assert result.exit_code == exit_code
+    assert failed.all() == [("deezer", "track", "2")]
+    assert downloads.all() == [("deezer", "2")]
 
 
 # ── Dry runs ─────────────────────────────────────────────────────────────────
@@ -208,12 +415,26 @@ def test_failures_are_counted_once_and_forgotten_on_success(config):
     assert db.Failed(config.session.database.failed_downloads_path).all() == []
 
 
-@pytest.fixture
-def _quiet():
-    """See the identical fixture in test_cli_repair.py."""
-    logging.disable(logging.CRITICAL)
-    yield
-    logging.disable(logging.NOTSET)
+async def test_a_failure_after_success_restores_the_persistent_retry_row(config):
+    """Recording the success clears the row; an error after that needs it back."""
+    database = Main(config).database
+    database.set_failed("deezer", "track", "7")
+    track = _named_track(config, "", "7", "Song")
+    track.db = database
+
+    async def postprocess(self):
+        self.db.set_downloaded("deezer", "7")
+        raise RuntimeError("failure after the success was recorded")
+
+    with (
+        patch.object(Track, "preprocess", AsyncMock()),
+        patch.object(Track, "download", AsyncMock()),
+        patch.object(Track, "postprocess", postprocess),
+        pytest.raises(RuntimeError),
+    ):
+        await track.rip()
+
+    assert database.get_failed_downloads() == [("deezer", "track", "7")]
 
 
 @pytest.mark.usefixtures("_quiet")
