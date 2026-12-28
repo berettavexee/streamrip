@@ -61,7 +61,7 @@ interactions:
       x-content-type-options:
       - nosniff
       x-deezer-client-ip:
-      - 86.247.87.21
+      - <redacted>
       x-frame-options:
       - SAMEORIGIN
       x-host:
@@ -183,7 +183,7 @@ interactions:
       x-content-type-options:
       - nosniff
       x-deezer-client-ip:
-      - 86.247.87.21
+      - <redacted>
       x-frame-options:
       - SAMEORIGIN
       x-host:
