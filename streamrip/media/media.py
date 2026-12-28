@@ -63,6 +63,43 @@ class DownloadStats:
         """Record a failed track download."""
         self.tracks_failed += 1
 
+    def summary(self, elapsed: float, dry_run: bool = False) -> str:
+        """Build a Rich-markup summary line for the end of a rip session.
+
+        Args:
+            elapsed: Total wall-clock time in seconds.
+            dry_run: When True, labels the summary as a dry run and omits size.
+
+        Returns:
+            A Rich markup string ready to pass to console.print().
+        """
+        s = int(elapsed)
+        time_str = f"{s // 60}m {s % 60:02d}s" if s >= 60 else f"{s}s"
+
+        if dry_run:
+            parts = [
+                "[dim][DRY RUN][/dim]",
+                f"[green]✔ {self.tracks_downloaded} tracks matched[/green]",
+            ]
+            if self.tracks_failed:
+                parts.append(f"[red]✘ {self.tracks_failed} errors[/red]")
+            parts.append(f"[yellow]⏱ {time_str}[/yellow]")
+            return "  ".join(parts)
+
+        n = self.bytes_downloaded
+        if n >= 1_000_000_000:
+            size_str = f"{n / 1_000_000_000:.2f} GB"
+        elif n >= 1_000_000:
+            size_str = f"{n / 1_000_000:.1f} MB"
+        else:
+            size_str = f"{n / 1_000:.0f} KB"
+
+        parts = [f"[green]✔ {self.tracks_downloaded} tracks[/green]"]
+        if self.tracks_failed:
+            parts.append(f"[red]✘ {self.tracks_failed} errors[/red]")
+        parts += [f"[blue]↓ {size_str}[/blue]", f"[yellow]⏱ {time_str}[/yellow]"]
+        return "  ".join(parts)
+
 
 @dataclass(frozen=True, slots=True)
 class ItemOutcome:

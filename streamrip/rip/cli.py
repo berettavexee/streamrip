@@ -30,6 +30,7 @@ from ..utils.csv_input import CsvParseError
 from ..utils.ssl_utils import print_ssl_error_help
 from .logging_setup import setup_logging
 from .main import Main
+from .search import search_interactive, search_output_file, search_take_first
 from .update_check import latest_streamrip_version, print_update_notice
 from .verify import VerifyEnvironmentError, verify_directory, write_json_report
 
@@ -804,13 +805,13 @@ async def search(ctx, first, output_file, num_results, source, media_type, query
         return
     async with _download_session(ctx, config) as main:
         if first:
-            await main.search_take_first(source, media_type, query)
+            await search_take_first(main, source, media_type, query)
         elif output_file:
-            await main.search_output_file(
-                source, media_type, query, output_file, num_results
+            await search_output_file(
+                main, source, media_type, query, output_file, num_results
             )
         else:
-            await main.search_interactive(source, media_type, query)
+            await search_interactive(main, source, media_type, query)
 
 
 @rip.command()

@@ -2,7 +2,6 @@ import os
 import tempfile
 
 from streamrip.media.media import DownloadStats
-from streamrip.rip.main import Main
 
 
 class TestDownloadStats:
@@ -54,7 +53,7 @@ class TestFormatSummary:
         s = DownloadStats(
             tracks_downloaded=5, tracks_failed=0, bytes_downloaded=1_000_000
         )
-        result = Main._format_summary(s, 30.0)
+        result = s.summary(30.0)
         assert "error" not in result.lower()
         assert "5 tracks" in result
 
@@ -62,32 +61,32 @@ class TestFormatSummary:
         s = DownloadStats(
             tracks_downloaded=3, tracks_failed=2, bytes_downloaded=500_000
         )
-        result = Main._format_summary(s, 10.0)
+        result = s.summary(10.0)
         assert "2 errors" in result
 
     def test_kb_formatting(self):
         s = DownloadStats(tracks_downloaded=1, bytes_downloaded=512_000)
-        result = Main._format_summary(s, 5.0)
+        result = s.summary(5.0)
         assert "KB" in result
 
     def test_mb_formatting(self):
         s = DownloadStats(tracks_downloaded=1, bytes_downloaded=50_000_000)
-        result = Main._format_summary(s, 5.0)
+        result = s.summary(5.0)
         assert "MB" in result
 
     def test_gb_formatting(self):
         s = DownloadStats(tracks_downloaded=10, bytes_downloaded=2_500_000_000)
-        result = Main._format_summary(s, 60.0)
+        result = s.summary(60.0)
         assert "GB" in result
 
     def test_time_under_60s(self):
         s = DownloadStats(tracks_downloaded=1, bytes_downloaded=0)
-        result = Main._format_summary(s, 45.0)
+        result = s.summary(45.0)
         assert "45s" in result
         assert "m" not in result
 
     def test_time_over_60s(self):
         s = DownloadStats(tracks_downloaded=1, bytes_downloaded=0)
-        result = Main._format_summary(s, 125.0)
+        result = s.summary(125.0)
         assert "2m" in result
         assert "05s" in result
