@@ -1,11 +1,14 @@
 import inspect
 import ssl
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from streamrip.client.client import Client
 from streamrip.client.qobuz import QobuzSpoofer
+from streamrip.client.tidal import TidalClient
+from streamrip.config import Config
 from streamrip.rip.cli import latest_streamrip_version, rip
 from streamrip.utils.ssl_utils import (
     create_ssl_context,
@@ -292,37 +295,25 @@ async def test_lastfm_playlist_session_creation(mock_client_session):
 
 
 @pytest.mark.asyncio
-async def test_client_uses_config_settings():
-    """Test that clients use SSL verification settings from config."""
-    from streamrip.client.tidal import TidalClient
+@pytest.mark.parametrize("verify_ssl", [True, False])
+async def test_tidal_login_uses_configured_ssl_verification(verify_ssl):
+    """TidalClient.login opens its session with the configured verify_ssl."""
+    config = Config.defaults()
+    config.session.downloads.verify_ssl = verify_ssl
+    config.session.tidal.access_token = "token"
+    config.session.tidal.user_id = "1"
+    # Far enough ahead that login does not try to refresh the token
+    config.session.tidal.token_expiry = str(time.time() + 7 * 86400)
+    client = TidalClient(config)
 
-    # Mock the config
-    with patch("streamrip.config.Config") as mock_config:
-        mock_config = MagicMock()
-        mock_config.return_value = mock_config
+    with (
+        patch.object(client, "get_session", AsyncMock()) as mock_get_session,
+        patch.object(client, "_login_by_access_token", AsyncMock()),
+    ):
+        await client.login()
 
-        # Set verify_ssl in config
-        mock_config.session.downloads.verify_ssl = False
-
-        # Create client
-        try:
-            client = TidalClient(mock_config)
-
-            # Mock the session creation method
-            with patch.object(client, "get_session", AsyncMock()) as mock_get_session:
-                await client.login()
-
-                # Check that get_session was called with verify_ssl=False
-                mock_get_session.assert_called_once()
-                try:
-                    # Try to access the call args to check for verify_ssl
-                    call_kwargs = mock_get_session.call_args.kwargs
-                    assert "verify_ssl" in call_kwargs
-                    assert call_kwargs["verify_ssl"] is False
-                except (AttributeError, AssertionError):
-                    pytest.skip("verify_ssl not used in TidalClient.login yet")
-        except Exception as e:
-            pytest.skip(f"Could not test TidalClient: {e}")
+    mock_get_session.assert_awaited_once_with(verify_ssl=verify_ssl)
+    assert client.logged_in
 
 
 def test_create_ssl_context_without_certifi():
