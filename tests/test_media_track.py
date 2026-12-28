@@ -706,7 +706,7 @@ async def test_postprocess_marks_downloaded():
         _integrity_ok(),
     ):
         await t.postprocess()
-    t.db.set_downloaded.assert_called_once_with(t.meta.info.id)
+    t.db.set_downloaded.assert_called_once_with(t.downloadable.source, t.meta.info.id)
 
 
 async def test_postprocess_logs_error_when_integrity_fails(caplog):

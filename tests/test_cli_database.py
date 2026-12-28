@@ -38,9 +38,9 @@ def _seed(cfg):
     failed.add(("deezer", "track", "1"))
     failed.add(("deezer", "track", "2"))
     downloads = db.Downloads(cfg.session.database.downloads_path)
-    downloads.add(("a",))
-    downloads.add(("b",))
-    downloads.add(("c",))
+    downloads.add(("deezer", "a"))
+    downloads.add(("deezer", "b"))
+    downloads.add(("deezer", "c"))
     return failed, downloads
 
 

@@ -71,8 +71,7 @@ def _run(cfg, main, failed_rows, downloaded_ids, args=("--yes",)):
         cfg: The config fixture.
         main: The Main fixture.
         failed_rows: Rows the failed-downloads table starts with.
-        downloaded_ids: Ids the downloads table reports after the rip, i.e.
-            the items that succeeded.
+        downloaded_ids: Ids that succeed, i.e. whose failure the run clears.
 
     Returns:
         A ``(result, failed_db, downloads_db)`` tuple. ``result.printed`` holds
@@ -81,8 +80,11 @@ def _run(cfg, main, failed_rows, downloaded_ids, args=("--yes",)):
     """
     failed_db = MagicMock()
     failed_db.all.return_value = list(failed_rows)
+    failed_db.contains.side_effect = lambda source, media_type, id: (
+        id not in downloaded_ids
+    )
     downloads_db = MagicMock()
-    downloads_db.contains.side_effect = lambda id: id in downloaded_ids
+    downloads_db.contains.return_value = False
     console = MagicMock()
 
     with (
@@ -106,11 +108,10 @@ def test_repair_retries_every_failed_item(cfg, main):
     main.rip.assert_awaited_once()
 
 
-def test_repair_clears_only_the_items_that_succeeded(cfg, main):
-    result, failed_db, _ = _run(cfg, main, FAILED_ROWS, downloaded_ids={"1", "3"})
+def test_repair_counts_only_the_items_that_succeeded(cfg, main):
+    result, _, _ = _run(cfg, main, FAILED_ROWS, downloaded_ids={"1", "3"})
 
     assert result.exit_code == 0
-    assert [c.kwargs["id"] for c in failed_db.remove.call_args_list] == ["1", "3"]
     assert "Repaired 2/3" in result.printed
     assert "1 item(s) failed again" in result.printed
 
@@ -211,13 +212,17 @@ def test_repair_against_real_databases(tmp_path, cfg, main):
     failed_db = db.Failed(failed_path)
     for row in FAILED_ROWS:
         failed_db.add(row)
-    db.Downloads(downloads_path).add(("2",))
+    # "2" with its source, "3" from before sources were stored.
+    before = [("deezer", "2"), (db.UNKNOWN_SOURCE, "3")]
+    for row in before:
+        db.Downloads(downloads_path).add(row)
 
     async def fake_rip():
         """Only "1" and "3" download successfully this time."""
-        assert not db.Downloads(downloads_path).contains(id="2")
-        for item_id in ("1", "3"):
-            db.Downloads(downloads_path).add((item_id,))
+        database = db.Database(db.Downloads(downloads_path), db.Failed(failed_path))
+        assert database.downloads.all() == []
+        database.set_downloaded("deezer", "1")
+        database.set_downloaded("qobuz", "3")
 
     main.rip = fake_rip
 
@@ -229,10 +234,10 @@ def test_repair_against_real_databases(tmp_path, cfg, main):
 
     assert result.exit_code == 0
     assert [row[2] for row in db.Failed(failed_path).all()] == ["2"]
-    assert sorted(row[0] for row in db.Downloads(downloads_path).all()) == [
-        "1",
-        "2",
-        "3",
+    assert db.Downloads(downloads_path).all() == [
+        ("deezer", "1"),
+        ("qobuz", "3"),
+        *before,
     ]
 
 
@@ -242,7 +247,7 @@ def test_an_interrupted_repair_keeps_the_downloads_table(tmp_path, cfg, main):
     cfg.session.database.failed_downloads_path = failed_path
     cfg.session.database.downloads_path = downloads_path
     db.Failed(failed_path).add(("deezer", "track", "2"))
-    db.Downloads(downloads_path).add(("2",))
+    db.Downloads(downloads_path).add(("deezer", "2"))
     main.rip = AsyncMock(side_effect=KeyboardInterrupt)
 
     with (

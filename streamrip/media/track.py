@@ -166,7 +166,9 @@ class Track(Media):
                 lock = _destination_lock(self.download_path)
                 had_to_wait = lock.locked()
                 async with lock:
-                    if had_to_wait and self.db.downloaded(self.meta.info.id):
+                    if had_to_wait and self.db.downloaded(
+                        self.downloadable.source, self.meta.info.id
+                    ):
                         logger.info(
                             "Skipping '%s': the same track was just downloaded to %s",
                             self.meta.title,
@@ -465,7 +467,7 @@ class Track(Media):
                         f"No file left after converting '{self.meta.title}'"
                     ) from e
 
-        self.db.set_downloaded(self.meta.info.id)
+        self.db.set_downloaded(self.downloadable.source, self.meta.info.id)
 
     async def _warn_if_lossy_source(self, target: str) -> None:
         """Warn when a lossy file is about to be re-encoded to a lossy codec.
@@ -598,7 +600,7 @@ class PendingTrack(Pending):
     cover_path: str | None
 
     async def resolve(self) -> Track | None:
-        if self.db.downloaded(self.id):
+        if self.db.downloaded(self.client.source, self.id):
             logger.info(
                 f"Skipping track {self.id}. Marked as downloaded in the database.",
             )
@@ -670,7 +672,7 @@ class PendingSingle(Pending):
     db: Database
 
     async def resolve(self) -> Track | None:
-        if self.db.downloaded(self.id):
+        if self.db.downloaded(self.client.source, self.id):
             logger.info(
                 f"Skipping track {self.id}. Marked as downloaded in the database.",
             )

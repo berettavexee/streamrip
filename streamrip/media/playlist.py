@@ -46,7 +46,7 @@ class PendingPlaylistTrack(Pending):
     db: Database
 
     async def resolve(self) -> Track | None:
-        if self.db.downloaded(self.id):
+        if self.db.downloaded(self.client.source, self.id):
             logger.info(f"Track ({self.id}) already logged in database. Skipping.")
             return None
         # As in PendingTrack/PendingSingle: record the failure, don't just log

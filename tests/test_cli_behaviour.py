@@ -89,7 +89,7 @@ async def test_tracks_sharing_a_file_are_handled_one_at_a_time(
         events.append("tag")
         await asyncio.sleep(0.01)
         events.append("done")
-        self.db.set_downloaded("1")
+        self.db.set_downloaded("deezer", "1")
 
     monkeypatch.setattr(Track, "preprocess", preprocess)
     monkeypatch.setattr(Track, "download", download)
@@ -150,7 +150,7 @@ def test_failures_are_counted_once_and_forgotten_on_success(config):
     main.database.set_failed("deezer", "track", 1)
     main.database.record_error("deezer", "playlist", "9")
     assert main.failures == 2
-    main.database.set_downloaded("1")
+    main.database.set_downloaded("deezer", "1")
     assert main.failures == 1
     assert db.Failed(config.session.database.failed_downloads_path).all() == []
 

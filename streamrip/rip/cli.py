@@ -644,6 +644,7 @@ def database_browse(ctx, table):
         downloads = db.Downloads(cfg.session.database.downloads_path)
         t = Table(title="Downloads database")
         t.add_column("Row")
+        t.add_column("Source")
         t.add_column("ID")
         for i, row in enumerate(downloads.all()):
             t.add_row(f"{i:02}", *row)
@@ -652,6 +653,7 @@ def database_browse(ctx, table):
     elif table.lower() == "failed":
         failed = db.Failed(cfg.session.database.failed_downloads_path)
         t = Table(title="Failed downloads database")
+        t.add_column("Row")
         t.add_column("Source")
         t.add_column("Media Type")
         t.add_column("ID")
@@ -778,16 +780,19 @@ async def repair(ctx, yes, flat):
             console.print("[green]Repair aborted")
             return
 
-        # An item can be in both tables: older versions marked one downloaded
+        # A track can be in both tables: older versions marked one downloaded
         # even after it failed, and did not clear the failure of one that
-        # succeeded later. Unmark it, or resolve() would skip the retry.
+        # succeeded later. Unmark it, or resolve() would skip the retry. Rows
+        # from before sources were stored count for every service.
         marked = [
-            item_id
-            for _, _, item_id in failed_items
-            if downloads_db.contains(id=item_id)
+            (row_source, item_id)
+            for source, media_type, item_id in failed_items
+            if media_type == "track"
+            for row_source in (source, db.UNKNOWN_SOURCE)
+            if downloads_db.contains(source=row_source, id=item_id)
         ]
-        for item_id in marked:
-            downloads_db.remove(id=item_id)
+        for source, item_id in marked:
+            downloads_db.remove(source=source, id=item_id)
 
         try:
             async with Main(cfg) as main:
@@ -795,24 +800,21 @@ async def repair(ctx, yes, flat):
                 await main.resolve()
                 await main.rip()
         finally:
-            # A track is repaired once it is in the downloads table:
-            # set_downloaded() is only reached through postprocess(), which a
-            # failed download never reaches. An album never gets there; its
-            # failure is cleared when it resolves, and its tracks then record
-            # their own.
+            # The run clears the failure of what succeeds: a track once it is
+            # downloaded and tagged, an album once it resolves (its tracks then
+            # record their own failures).
             repaired = [
-                item_id
-                for _, _, item_id in failed_items
-                if downloads_db.contains(id=item_id)
-                or not failed_db.contains(id=item_id)
+                (source, media_type, item_id)
+                for source, media_type, item_id in failed_items
+                if not failed_db.contains(
+                    source=source, media_type=media_type, id=item_id
+                )
             ]
-            for item_id in repaired:
-                failed_db.remove(id=item_id)
-            # The file of an item that failed again may well be there from an
-            # earlier success: leave the table as it was.
-            for item_id in marked:
-                if item_id not in repaired:
-                    downloads_db.add((item_id,))
+            # The file of a track that failed again may well be there from an
+            # earlier success, and a row without a source may stand for another
+            # service: put everything back. Rows already there are kept as is.
+            for row in marked:
+                downloads_db.add(row)
 
         if cfg.session.cli.dry_run:
             return
