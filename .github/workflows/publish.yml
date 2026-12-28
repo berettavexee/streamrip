@@ -1,16 +1,16 @@
-# This workflow will upload a Python Package using uv when a release is created
-# For more information see: https://help.github.com/en/actions/language-and-framework-guides/using-python-with-github-actions#publishing-to-package-registries
+# Builds the package when a release is published and attaches it to the release.
+#
+# Nothing goes to PyPI: the name "streamrip" there belongs to the upstream
+# project (nathom/streamrip).
 
-# This workflow uses actions that are not certified by GitHub.
-# They are provided by a third-party and are governed by
-# separate terms of service, privacy policy, and support
-# documentation.
-
-name: Upload Python Package
+name: Release files
 
 on:
   release:
     types: [published]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -22,7 +22,8 @@ jobs:
       uses: astral-sh/setup-uv@v10.4.2
     - name: Build
       run: uv build
-    - name: Publish to PyPI
-      run: uv publish
+    - name: Attach to the release
+      run: gh release upload "$TAG" dist/*.whl dist/*.tar.gz --clobber
       env:
-        UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.event.release.tag_name }}

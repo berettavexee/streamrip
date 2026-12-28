@@ -51,6 +51,8 @@ uv tool install git+https://github.com/berettavexee/streamrip.git@dev
 
 If the `rip` command is not found afterwards, run `uv tool update-shell` and open a new terminal. To update later, run `uv tool upgrade streamrip`.
 
+`dev` gets changes as they come. For a fixed version, replace `@dev` with the tag of a [release](https://github.com/berettavexee/streamrip/releases), such as `@v3.0.0`.
+
 Alternatively, use [pip](https://pip.pypa.io/en/stable/installation/) with [Python](https://www.python.org/downloads/) 3.12 or greater. If it fails with `externally-managed-environment`, use uv or a virtual environment:
 
 ```bash
