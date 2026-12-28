@@ -79,7 +79,7 @@ done
 
 FORK_RIP="$SCRIPT_DIR/.venv/bin/rip"
 if [[ ! -x "$FORK_RIP" ]]; then
-    echo "not found: $FORK_RIP — run 'poetry sync' first" >&2
+    echo "not found: $FORK_RIP — run 'uv sync' first" >&2
     exit 1
 fi
 

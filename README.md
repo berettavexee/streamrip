@@ -224,11 +224,20 @@ Please document any functions or obscure lines of code.
 
 ### Testing
 
-The CI runs `poetry install` followed by `poetry run pytest --cov`; use that exact
-pair locally, since installing with `pip` leaves the virtualenv ahead of
-`poetry.lock` and hides bugs specific to the locked versions.
+The project is managed with [uv](https://docs.astral.sh/uv/getting-started/installation/),
+which also provides Python 3.12 if your system does not. The CI runs these same
+two commands:
 
-`poetry run vulture` reports dead code. Paths, the confidence threshold and the
+```bash
+uv sync --locked      # creates .venv with the exact versions from uv.lock
+uv run pytest --cov
+```
+
+To change a dependency, use `uv add`, `uv remove` or `uv lock --upgrade-package <name>`
+and commit `uv.lock` with `pyproject.toml`. Avoid `uv pip install`: it leaves the
+virtualenv out of step with the lock and hides bugs specific to the locked versions.
+
+`uv run vulture` reports dead code. Paths, the confidence threshold and the
 curated whitelist (`.vulture_whitelist.py`) come from `[tool.vulture]`, so the
 bare command matches what CI runs. Symbols that only look unused — click
 commands, config fields deserialised from TOML, methods kept for upstream parity

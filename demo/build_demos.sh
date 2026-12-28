@@ -32,7 +32,7 @@ done
 # déjà observée. On échoue franchement, ici et maintenant.
 if [[ ! -x .venv/bin/rip ]]; then
     echo "Binaire introuvable : .venv/bin/rip" >&2
-    echo "  Installe le paquet dans le venv d'abord : poetry sync" >&2
+    echo "  Installe le paquet dans le venv d'abord : uv sync" >&2
     exit 1
 fi
 if ! .venv/bin/rip --version >/dev/null 2>&1; then

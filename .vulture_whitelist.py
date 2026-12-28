@@ -3,7 +3,7 @@
 # référencé ici comme « utilisé », ce qui garde les analyses propres pour faire
 # ressortir le vrai code mort futur.
 #
-# Usage : `poetry run vulture` suffit — les chemins et le seuil de confiance
+# Usage : `uv run vulture` suffit — les chemins et le seuil de confiance
 # sont dans [tool.vulture] (pyproject.toml), et le CI lance la même commande.
 #
 # Régénérer le point de départ après une revue :

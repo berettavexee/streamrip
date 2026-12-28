@@ -1,8 +1,7 @@
-# Métadonnées au format PEP 621 ([project]) plutôt qu'au format historique
-# ([tool.poetry]) : Poetry 2.x déprécie le second et le signale à chaque appel.
-# Les contraintes sont donc écrites en PEP 508 — les caret ranges de Poetry n'y
-# existent pas — avec leur traduction exacte : `^1.2.3` vaut `>=1.2.3,<2.0.0`,
-# et sur une version 0.x c'est le mineur qui borne (`^0.7.2` => `<0.8.0`).
+# Projet géré avec uv : métadonnées PEP 621 ([project]), dépendances de
+# développement PEP 735 ([dependency-groups]), versions verrouillées dans uv.lock.
+# Les contraintes sont en PEP 508 et bornées à la majeure suivante, ou au mineur
+# suivant pour une version 0.x (`>=0.7.2,<0.8.0`).
 [project]
 name = "streamrip"
 version = "2.2.1"
@@ -64,30 +63,34 @@ Homepage = "https://github.com/nathom/streamrip"
 Repository = "https://github.com/nathom/streamrip"
 "Bug Reports" = "https://github.com/nathom/streamrip/issues"
 
-# Ce qui reste ici est spécifique à Poetry et n'a pas d'équivalent PEP 621 :
-# la disposition des paquets et les fichiers embarqués dans la distribution.
+# Dépendances de développement au format PEP 735. uv installe le groupe `dev` par
+# défaut (`uv sync`, `uv run`) ; il n'est jamais publié avec le paquet.
+[dependency-groups]
+dev = [
+  # types-click et types-Pillow ont été retirés : ce sont des stubs pour un
+  # type-checker qui n'existe nulle part ici (ni mypy en dépendance, ni étape de
+  # typage dans le CI), et ils étaient restés sur des majeures obsolètes —
+  # click 7 alors que le projet utilise click 8.
+  # ruff couvre à lui seul isort (`I`), le cœur de flake8 (`E`/`F`) et le
+  # formatage black (cf. [tool.ruff.format]) : les trois outils ont été retirés.
+  "ruff>=0.16",
+  # vulture est déclaré ici parce que sa configuration l'est aussi
+  # ([tool.vulture] + .vulture_whitelist.py) : sans ça, `uv sync` ne le
+  # fournit pas et l'outil ne vit que dans les venvs où quelqu'un l'a pip-installé.
+  "vulture>=2.16,<3",
+  "setuptools>=84.1.0,<85",
+  "pytest>=9.0,<10",
+  "pytest-mock>=3.11.1,<4",
+  "pytest-asyncio>=0.21.1,<0.22",
+  "pytest-recording>=0.13,<0.14",
+  "pytest-cov>=6.0,<7",
+]
+
+# Le projet est géré par uv, mais toujours construit par poetry-core (cf.
+# [build-system]) : cette section ne concerne que le contenu de la distribution.
 [tool.poetry]
 include = ["src/config.toml"]
 packages = [{ include = "streamrip" }]
-
-[tool.poetry.group.dev.dependencies]
-# types-click et types-Pillow ont été retirés : ce sont des stubs pour un
-# type-checker qui n'existe nulle part ici (ni mypy en dépendance, ni étape de
-# typage dans le CI), et ils étaient restés sur des majeures obsolètes —
-# click 7 alors que le projet utilise click 8.
-# ruff couvre à lui seul isort (`I`), le cœur de flake8 (`E`/`F`) et le
-# formatage black (cf. [tool.ruff.format]) : les trois outils ont été retirés.
-ruff = ">=0.16"
-# vulture est déclaré ici parce que sa configuration l'est aussi
-# ([tool.vulture] + .vulture_whitelist.py) : sans ça, `poetry install` ne le
-# fournit pas et l'outil ne vit que dans les venvs où quelqu'un l'a pip-installé.
-vulture = "^2.16"
-setuptools = "^84.1.0"
-pytest = "^9.0"
-pytest-mock = "^3.11.1"
-pytest-asyncio = "^0.21.1"
-pytest-recording = "^0.13"
-pytest-cov = "^6.0"
 
 [tool.pytest.ini_options]
 minversion = "6.0"

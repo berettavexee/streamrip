@@ -16,36 +16,26 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-
       - name: Install ffmpeg
         run: |
           sudo apt-get update
           sudo apt-get install --yes ffmpeg
 
-      - name: Install Poetry
-        uses: snok/install-poetry@v1
-        with:
-          virtualenvs-in-project: true
+      # Exact tag: setup-uv has published no floating major tag since v8. The
+      # Python version comes from .python-version.
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
 
-      - name: Cache dependencies
-        uses: actions/cache@v5
-        with:
-          path: .venv
-          key: venv-${{ runner.os }}-3.12-${{ hashFiles('poetry.lock') }}
-
+      # --locked fails if uv.lock is out of date with pyproject.toml.
       - name: Install dependencies
-        run: poetry install --no-interaction
+        run: uv sync --locked
 
       - name: Run tests
-        run: poetry run pytest --cov
+        run: uv run pytest --cov
 
       - name: Extract coverage total
         if: github.event_name == 'push'
-        run: echo "COVERAGE=$(poetry run coverage report --format=total)" >> $GITHUB_ENV
+        run: echo "COVERAGE=$(uv run coverage report --format=total)" >> $GITHUB_ENV
 
       - name: Update coverage badge
         if: github.event_name == 'push'
