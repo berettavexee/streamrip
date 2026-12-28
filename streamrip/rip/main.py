@@ -13,7 +13,6 @@ from ..media import (
     Media,
     Pending,
     PendingCsvPlaylist,
-    PendingLastfmPlaylist,
     Track,
     remove_artwork_tempdirs,
 )
@@ -294,32 +293,24 @@ class Main:
         stats.tracks_failed = max(stats.tracks_failed, self.failures)
         console.print(stats.summary(elapsed, dry_run=dry_run))
 
-    async def resolve_lastfm(self, playlist_url: str):
-        """Resolve a last.fm playlist."""
-        await self._resolve_track_list(PendingLastfmPlaylist, playlist_url)
-
     async def resolve_csv(self, path: str):
-        """Resolve a local CSV track list."""
-        await self._resolve_track_list(PendingCsvPlaylist, path)
-
-    async def _resolve_track_list(
-        self, pending_type: type[PendingLastfmPlaylist], location: str
-    ):
-        """Resolve a list of titles, matched on the configured sources.
+        """Match the tracks of a local CSV list on the configured sources.
 
         Args:
-            pending_type: What reads the list.
-            location: Its URL or path.
+            path: The file.
+
+        Raises:
+            CsvParseError: When the file is not a usable track list.
         """
-        c = self.config.session.lastfm
+        c = self.config.session.csv
         client = await self.get_logged_in_client(c.source)
         fallback_client = (
             await self.get_logged_in_client(c.fallback_source)
             if c.fallback_source
             else None
         )
-        pending = pending_type(
-            location, client, fallback_client, self.config, self.database
+        pending = PendingCsvPlaylist(
+            path, client, fallback_client, self.config, self.database
         )
         playlist = await resolve_pending(pending, self.destinations)
         if playlist is not None:

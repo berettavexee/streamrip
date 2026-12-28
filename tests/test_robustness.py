@@ -75,7 +75,7 @@ def _quiet():
         ["file", "PATH"],
         ["search", "qobuz", "album", "x"],
         ["id", "qobuz", "album", "1"],
-        ["lastfm", "https://www.last.fm/x"],
+        ["csv", "PATH"],
         ["database", "browse", "downloads"],
     ],
 )

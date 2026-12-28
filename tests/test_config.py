@@ -1,6 +1,7 @@
 import os
 import shutil
 import stat
+from pathlib import Path
 
 import pytest
 import tomlkit
@@ -12,11 +13,11 @@ from streamrip.config import (
     Config,
     ConfigData,
     ConversionConfig,
+    CsvConfig,
     DatabaseConfig,
     DeezerConfig,
     DownloadsConfig,
     FilepathsConfig,
-    LastFmConfig,
     MetadataConfig,
     MiscConfig,
     QobuzConfig,
@@ -115,6 +116,28 @@ def test_config_update():
     }
 
 
+def test_the_lastfm_section_becomes_the_csv_one(tmp_path):
+    """Its matching settings still apply to `rip csv`; the API key is gone."""
+    path = tmp_path / "config.toml"
+    old = tomlkit.parse(Path(SAMPLE_CONFIG).read_text(encoding="utf-8"))
+    old["misc"]["version"] = "2.2.1"  # type: ignore[index]
+    del old["csv"]
+    old["lastfm"] = {
+        "source": "deezer",
+        "fallback_source": "tidal",
+        "api_key": "k",
+        "max_tracks": 12,
+        "min_score": 0.7,
+    }
+    path.write_text(tomlkit.dumps(old), encoding="utf-8")
+
+    Config.update_file(str(path))
+
+    csv = Config(str(path)).session.csv
+    assert csv == CsvConfig(source="deezer", fallback_source="tidal", min_score=0.7)
+    assert "lastfm" not in tomlkit.parse(path.read_text(encoding="utf-8"))
+
+
 def test_config_throws_outdated():
     with pytest.raises(Exception, match="update"):
         _ = Config(OLD_CONFIG)
@@ -189,7 +212,7 @@ def test_sample_config_data_fields(sample_config_data):
             lower_quality_if_not_available=True,
             fetch_lyrics=True,
         ),
-        lastfm=LastFmConfig(source="qobuz", fallback_source=""),
+        csv=CsvConfig(source="qobuz", fallback_source=""),
         filepaths=FilepathsConfig(
             add_singles_to_folder=False,
             folder_format="{albumartist} - {title} ({year}) [{container}] [{bit_depth}B-{sampling_rate}kHz]",
@@ -242,7 +265,7 @@ def test_sample_config_data_fields(sample_config_data):
     assert sample_config_data.qobuz == test_config.qobuz
     assert sample_config_data.tidal == test_config.tidal
     assert sample_config_data.deezer == test_config.deezer
-    assert sample_config_data.lastfm == test_config.lastfm
+    assert sample_config_data.csv == test_config.csv
     assert sample_config_data.artwork == test_config.artwork
     assert sample_config_data.filepaths == test_config.filepaths
     assert sample_config_data.metadata == test_config.metadata
@@ -306,7 +329,7 @@ def test_per_invocation_cli_switches_are_not_serialized():
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
 class TestConfigPermissions:
-    """The config holds the Deezer ARL, the Qobuz token and the Last.fm key."""
+    """The config holds the Deezer ARL, the Qobuz token and the Tidal tokens."""
 
     def test_loading_tightens_an_old_world_readable_config(self, tmp_path):
         path = tmp_path / "config.toml"

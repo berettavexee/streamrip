@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# run_realworld_tests.sh — Exécute streamrip sur de vrais cas d'usage Deezer/Last.fm
+# run_realworld_tests.sh — Exécute streamrip sur de vrais cas d'usage Deezer
 # et collecte les logs pour validation et diagnostic.
 #
 # Le script est versionné ; sa CONFIGURATION ne l'est pas. Les URLs et l'ARL du
@@ -29,7 +29,7 @@
 #   PLAYLIST_URL="https://www.deezer.com/fr/playlist/XXXXXXX"
 #   LOVED_URL="https://www.deezer.com/fr/profile/XXXXXXX/loved"
 #   ARTIST_TOP_URL="https://www.deezer.com/fr/artist/XXXXXXX/top_track"
-#   LASTFM_URL="https://www.last.fm/user/XXXX/loved"
+#   CSV_FILE="/chemin/vers/liste.csv"   # vide = petite liste générée
 #   TRACK_URLS="<url1> <url2> ..."   # plusieurs tracks en une seule commande
 #
 # Un cas dont l'URL est vide est marqué SKIP.
@@ -137,7 +137,7 @@ fi
 : "${PLAYLIST_URL:=}"     # playlist → pipeline resolve/download
 : "${LOVED_URL:=}"        # /profile/<uid>/loved → routage favorites: + pagination
 : "${ARTIST_TOP_URL:=}"   # /artist/<id>/top_track → get_artist_top_tracks
-: "${LASTFM_URL:=}"       # last.fm → parsers paginés refactorisés
+: "${CSV_FILE:=}"         # `rip csv` → recherche par titre ; vide = liste générée
 
 # Ces deux cas ont besoin d'une URL de TRACK (pas d'album) : la conversion se
 # vérifie fichier par fichier, et `repair` rejoue des tracks individuelles.
@@ -151,7 +151,7 @@ fi
 # Options d'exécution.
 : "${QUALITY:=}"          # vide = qualité de la config ; sinon 0..2 (Deezer)
 : "${DRY_RUN:=}"          # non-vide = -n (aucun téléchargement réel)
-: "${LASTFM_SOURCE:=deezer}"
+: "${CSV_SOURCE:=deezer}"
 # Plafond passé en --max-tracks aux cas « loved tracks » et « artist top
 # tracks », qui renvoient sinon des centaines de pistes : 11 Go en 6 min et
 # 3,4 Go en 2 min sur un compte réel. Le plafond s'applique à la résolution,
@@ -197,6 +197,16 @@ fi
 
 RUN_DIR="$SCRIPT_DIR/realworld_runs/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$RUN_DIR"
+
+# Titres présents depuis longtemps sur Deezer : un échec vient du code ou du
+# catalogue, pas de la liste.
+if [[ -z "$CSV_FILE" ]]; then
+    CSV_FILE="$RUN_DIR/liste.csv"
+    printf '%s\n' "title,artist,duration" \
+        "One More Time,Daft Punk,320" \
+        "Billie Jean,Michael Jackson,294" \
+        "Bohemian Rhapsody,Queen,354" > "$CSV_FILE"
+fi
 
 echo "streamrip : $RIP ($($RIP --version 2>/dev/null || echo '?'))"
 echo "Sorties   : $RUN_DIR"
@@ -797,7 +807,7 @@ run_all_cases() {
     # Cas lourds : plafonnés pour que le script reste utilisable (cf. MAX_TRACKS).
     [[ "$MAX_TRACKS" != "0" ]] && CASE_MAX_TRACKS="$MAX_TRACKS"
     # Seule URL du jeu liée à un compte Deezer : les playlists, albums et
-    # artistes sont publics, et le cas Last.fm ne se sert du compte que comme
+    # artistes sont publics, et le cas CSV ne se sert du compte que comme
     # source de téléchargement.
     if [[ -n "$EXPECT_MP3" ]]; then
         if [[ -n "$FREE_LOVED_URL" ]]; then
@@ -811,7 +821,7 @@ run_all_cases() {
     fi
     run_or_skip "Deezer artist top tracks"               "$ARTIST_TOP_URL" url "$ARTIST_TOP_URL"
     CASE_MAX_TRACKS=""
-    run_or_skip "Last.fm playlist (parsers paginés)"     "$LASTFM_URL"     lastfm -s "$LASTFM_SOURCE" "$LASTFM_URL"
+    run_case "Liste CSV (recherche par titre)" csv -s "$CSV_SOURCE" "$CSV_FILE"
 
     # Tracks individuelles : chemin PendingSingle (≠ PendingTrack des albums).
     # shellcheck disable=SC2086 — TRACK_URLS est volontairement découpé en mots.

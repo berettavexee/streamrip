@@ -294,6 +294,8 @@ def explain_unsupported(url: str) -> str:
     """
     if re.match(r"https?://([\w-]+\.)?soundcloud\.com/", url.strip()):
         return "SoundCloud is no longer supported"
+    if re.match(r"https?://([\w-]+\.)?last\.fm/", url.strip()):
+        return "Last.fm is no longer supported; `rip csv` reads track lists"
     return "Unrecognised URL"
 
 

@@ -261,43 +261,6 @@ async def test_qobuz_spoofer_initialization(mock_client_session):
 
 
 @pytest.mark.asyncio
-async def test_lastfm_playlist_session_creation(mock_client_session):
-    """Test that PendingLastfmPlaylist creates a ClientSession."""
-    from streamrip.media.playlist import PendingLastfmPlaylist
-
-    # Mock objects needed for playlist
-    mock_client = MagicMock()
-    mock_fallback_client = MagicMock()
-    mock_config = MagicMock()
-    mock_db = MagicMock()
-
-    # Create instance
-    pending_playlist = PendingLastfmPlaylist(
-        "https://www.last.fm/test",
-        mock_client,
-        mock_fallback_client,
-        mock_config,
-        mock_db,
-    )
-
-    # Check if our code expects verify_ssl in config
-    try:
-        mock_config.session.downloads.verify_ssl = False
-        with patch(
-            "streamrip.utils.ssl_utils.get_aiohttp_connector_kwargs"
-        ) as mock_get_kwargs:
-            mock_get_kwargs.return_value = {"verify_ssl": False}
-
-            # Try to parse the playlist
-            with pytest.raises(Exception):
-                await pending_playlist._parse_lastfm_playlist()
-    except (AttributeError, TypeError):
-        pytest.skip(
-            "verify_ssl not used in PendingLastfmPlaylist._parse_lastfm_playlist yet"
-        )
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("verify_ssl", [True, False])
 async def test_tidal_login_uses_configured_ssl_verification(verify_ssl):
     """TidalClient.login opens its session with the configured verify_ssl."""

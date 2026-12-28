@@ -28,7 +28,7 @@ to MP3. Method and caveats in [benchmark.MD](benchmark.MD).
 - Fast, concurrent downloads powered by `aiohttp`
 - Downloads tracks, albums, playlists, discographies, and labels from Qobuz, Tidal and Deezer
 - Downloads Deezer liked tracks from a user profile (`/profile/USER_ID/loved`)
-- Supports downloads of Spotify and Apple Music playlists through [last.fm](https://www.last.fm)
+- Downloads playlists from any service that can export them to a CSV file of titles and artists
 - Automatically converts files to a preferred format
 - Has a database that stores the downloaded tracks' IDs so that repeats are avoided
 - Concurrency and rate limiting
@@ -119,17 +119,11 @@ Search for *Rumours* on Tidal, and download it
 rip search tidal album 'fleetwood mac rumours'
 ```
 
-Download a last.fm playlist using the lastfm command
-
-```
-rip lastfm https://www.last.fm/user/nathan3895/playlists/12126195
-```
-
 ### CSV track lists
 
 `rip csv` accepts comma, semicolon or tab delimited files with mandatory `title`
 and `artist` columns. `duration` (seconds) and `duration_ms` (milliseconds) are
-optional; a UTF-8 BOM is accepted. Matching uses the `[lastfm]` configuration,
+optional; a UTF-8 BOM is accepted. Matching uses the `[csv]` configuration,
 including `source`, `fallback_source` and `min_score`.
 
 ```bash
@@ -258,8 +252,8 @@ bare command matches what CI runs. Symbols that only look unused — click
 commands, config fields deserialised from TOML, methods kept for upstream parity
 — belong in the whitelist, with a comment saying which case they are.
 
-`./run_realworld_tests.sh` runs `rip` against live Deezer/Last.fm URLs — tracks,
-album, playlist, loved tracks, artist top tracks, Last.fm, AIFF/OPUS conversion
+`./run_realworld_tests.sh` runs `rip` against live Deezer URLs — tracks,
+album, playlist, loved tracks, artist top tracks, a CSV list, AIFF/OPUS conversion
 and `rip repair` — each case isolated in `realworld_runs/<timestamp>/` with its
 own DEBUG log, and validated on container/extension coherence and on tags. Copy
 `test_urls.env.example` to `test_urls.env` and fill in your own URLs; any case

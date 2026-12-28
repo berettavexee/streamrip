@@ -148,7 +148,7 @@ class Media(ABC):
     Attributes:
         destinations: Output names and locks shared by the whole session.
         outcome: Where :meth:`rip` reports, ``None`` for a collection that no
-            id identifies (a Last.fm playlist, favorites). ``Track`` does not
+            id identifies (a CSV track list, favorites). ``Track`` does not
             use it: it records itself, with its own rules.
     """
 

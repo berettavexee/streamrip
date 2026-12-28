@@ -159,20 +159,13 @@ restrict_characters = false
 # Setting this to false may cause downloads to fail on some systems
 truncate_to = 120
 
-# Last.fm playlists are downloaded by searching for the titles of the tracks
-[lastfm]
+# `rip csv`: the tracks of a list are searched for by title and artist
+[csv]
 # The source on which to search for the tracks.
 source = "qobuz"
 # If no results were found with the primary source, the item is searched for
 # on this one.
 fallback_source = ""
-# API key for Last.fm — required for user library and artist track URLs.
-# Register a key at https://www.last.fm/api/account/create
-# Since December 2026, Last.fm may require its owner to have a Pro subscription.
-api_key = ""
-# Maximum number of tracks to fetch for user library and artist top-track URLs.
-# Increase to download more; set to 0 for no limit (may fetch thousands of tracks).
-max_tracks = 50
 # Minimum similarity score (0-1) to accept a search result as a match.
 # Candidates below this threshold are rejected and logged as warnings.
 # Raise to reduce false positives; lower if too many tracks are skipped.

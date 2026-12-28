@@ -564,7 +564,6 @@ def test_the_exit_code_tells_whether_everything_succeeded(
         (cli.file, ["LIST"]),
         (cli.search, ["deezer", "track", "x"]),
         (cli.csv, ["LIST"]),
-        (cli.lastfm, ["https://www.last.fm/x"]),
         (cli.id, ["deezer", "track", "1"]),
         (cli.repair, ["--yes"]),
         (cli.qobuz_backfill, ["1"]),
@@ -641,3 +640,14 @@ def test_an_update_is_announced_even_when_an_item_fails(config, monkeypatch, lat
     announced = [i for i, text in enumerate(printed) if "is available" in text]
     summary = next(i for i, text in enumerate(printed) if "1 errors" in text)
     assert announced == ([summary + 1] if latest == "999.0.0" else [])
+
+
+@pytest.mark.parametrize(
+    "args", [["https://www.last.fm/x"], ["-s", "deezer", "https://www.last.fm/x"], []]
+)
+def test_lastfm_points_to_csv(args):
+    """An old command line gets the way out, not "no such command"."""
+    result = CliRunner().invoke(cli.lastfm, args)
+
+    assert result.exit_code == 1
+    assert "rip csv" in result.output

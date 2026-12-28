@@ -135,6 +135,12 @@ class TestParseURL(unittest.TestCase):
             self.assertIsNotNone(result, f"Should parse URL: {url}")
             self.assertIsInstance(result, GenericURL)
 
+    def test_lastfm_is_explained(self):
+        """Its playlists were read by `rip lastfm`."""
+        url = "https://www.last.fm/user/x/loved"
+        self.assertIsNone(parse_url(url))
+        self.assertIn("rip csv", explain_unsupported(url))
+
     def test_soundcloud_is_explained(self):
         """It used to work: say so rather than "unrecognised"."""
         for url in (

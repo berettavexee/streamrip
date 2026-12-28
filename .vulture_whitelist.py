@@ -34,6 +34,7 @@ config_open             # unused function (streamrip/rip/cli.py:345)
 config_reset            # unused function (streamrip/rip/cli.py:365)
 database_browse         # unused function (streamrip/rip/cli.py:395)
 database_clear          # unused function (streamrip/rip/cli.py:464)
+lastfm                  # unused function — commande cachée, explique son retrait
 repair                  # unused function (streamrip/rip/cli.py:447)
 qobuz_backfill          # unused function — registered by @rip.command("qobuz-backfill")
 
